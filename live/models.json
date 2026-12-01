@@ -6,5 +6,13 @@
     "train_end": "2026-11-20",
     "accepted": true,
     "note": "first model"
+  },
+  {
+    "version": null,
+    "created": "2026-12-01",
+    "train_start": "2025-12-01",
+    "train_end": "2026-11-30",
+    "accepted": false,
+    "note": "skipped, only 10 unseen days to compare on"
   }
 ]
