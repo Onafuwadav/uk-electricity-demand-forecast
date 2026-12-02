@@ -89,7 +89,10 @@ def test_old_labels():
 
 # code_tag() reads the latest tag from a real (temporary) git repo
 def test_code_tag(tmp_path, monkeypatch):
-    git = lambda *args: subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
     git("init", "-q")
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a")
     monkeypatch.setattr(live, "ROOT", tmp_path)
