@@ -4,15 +4,19 @@ import matplotlib
 import numpy as np
 
 matplotlib.use("Agg")
+import sys
+
 import matplotlib.pyplot as plt
+from fetch_elexon import fetch_atl
 from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_squared_error
 from sklearn.model_selection import TimeSeriesSplit, cross_val_score, train_test_split
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from data import prepare_dataset
+
 from features import add_calendar_features, fetch_bank_holidays
-from fetch_elexon import fetch_atl
 
 RANDOM_SEED = 42
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "outputs"
@@ -49,10 +53,10 @@ plt.grid(alpha=0.3)
 plt.savefig(OUTPUT_DIR / "day_ahead_example.png", dpi=120)
 
 print("Feature Shape: ", feature_dataset.shape)
-print("Mean: %.1f  Std: %.1f  Min: %.1f  Max: %.1f" % (feature_dataset.mean(), feature_dataset.std(), feature_dataset.min(), feature_dataset.max()))
+print(f"Mean: {feature_dataset.mean():.1f}  Std: {feature_dataset.std():.1f}  Min: {feature_dataset.min():.1f}  Max: {feature_dataset.max():.1f}")
 
 print("Label Shape: ", label_dataset.shape)
-print("Mean: %.1f  Std: %.1f  Min: %.1f  Max: %.1f" % (label_dataset.mean(), label_dataset.std(), label_dataset.min(), label_dataset.max()))
+print(f"Mean: {label_dataset.mean():.1f}  Std: {label_dataset.std():.1f}  Min: {label_dataset.min():.1f}  Max: {label_dataset.max():.1f}")
 
 # Ridge regression(80/20 split)
 X_train, X_test, Y_train, Y_test = train_test_split(feature_dataset, label_dataset, test_size=0.2, shuffle=False)
