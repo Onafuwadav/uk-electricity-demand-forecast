@@ -255,20 +255,24 @@ def score(history, forecasts):
         has_official = "op1" in row and not pd.isna(row["op1"])
         official_values = row[[f"o{p}" for p in PERIODS]].to_numpy(dtype=float) if has_official else None
 
+        baseline = row[[f"b{p}" for p in PERIODS]].to_numpy(dtype=float)
+
         if day in scores.index:
-            # Already scored: only add the official forecast's score if it arrived later
             if has_official and pd.isna(scores.loc[day].get("rmse_official", np.nan)):
                 scores.loc[day, "rmse_official"] = rmse(actual, official_values)
                 scores.loc[day, "peak_official"] = official_values.max()
+            # and the baseline's peak for days scored before it was saved
+            if pd.isna(scores.loc[day].get("peak_baseline", np.nan)):
+                scores.loc[day, "peak_baseline"] = baseline.max()
             continue
 
         predicted = row[PERIODS].to_numpy(dtype=float)
-        baseline = row[[f"b{p}" for p in PERIODS]].to_numpy(dtype=float)
         new = pd.DataFrame([{"model_version": tidy_label(row["model_version"]), "rmse_model": rmse(actual, predicted),
                              "rmse_baseline": rmse(actual, baseline),
                              "rmse_official": rmse(actual, official_values) if has_official else np.nan,
                              "peak_actual": actual.max(), "peak_predicted": predicted.max(),
-                             "peak_official": official_values.max() if has_official else np.nan}],
+                             "peak_official": official_values.max() if has_official else np.nan,
+                             "peak_baseline": baseline.max()}],
                            index=pd.DatetimeIndex([day], name="date"))
         scores = pd.concat([scores, new]) if len(scores) else new
         print(f"Scored {day:%Y-%m-%d}: model {new['rmse_model'].iloc[0]:.0f} MW, baseline {new['rmse_baseline'].iloc[0]:.0f} MW")

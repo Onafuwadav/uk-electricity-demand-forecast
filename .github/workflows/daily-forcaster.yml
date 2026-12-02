@@ -1,6 +1,6 @@
 # Every evening from 10pm UK time: score the last full day, forecast tomorrow, commit and publish to results page with GitHub Pages
 # Retrain on the first run of every month. 
-# Later times are backups for late starts
+# Later times are backups for late starts and midday run to show today's demand so far
 
 name: Daily forecast
 
@@ -11,6 +11,7 @@ on:
     - cron: "37 23 * * *"
     - cron: "37 1 * * *"
     - cron: "37 5 * * *"
+    - cron: "37 11 * * *"
   workflow_dispatch:
     inputs:
       force:

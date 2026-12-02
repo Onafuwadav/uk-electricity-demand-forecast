@@ -103,7 +103,6 @@ def test_code_tag(tmp_path, monkeypatch):
     assert live.code_tag() == "1.1"                          # later commits keep the last tag
 
 
-# Score includes the official forecast, and adds it later if it arrives after the day was scored
 def test_score_official(monkeypatch, tmp_path, history):
     monkeypatch.setattr(live, "LIVE", tmp_path)
     day = history.index[-1]
@@ -119,6 +118,7 @@ def test_score_official(monkeypatch, tmp_path, history):
     assert scores.loc[day, "rmse_model"] == pytest.approx(100)
     assert scores.loc[day, "rmse_official"] == pytest.approx(50)
     assert scores.loc[day, "rmse_baseline"] == pytest.approx(300)
+    assert scores.loc[day, "peak_baseline"] == pytest.approx(history.loc[day].max() + 300)
 
 
 class _Clock(datetime):
