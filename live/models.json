@@ -14,5 +14,15 @@
     "train_end": "2026-11-30",
     "accepted": false,
     "note": "skipped, only 10 unseen days to compare on"
+  },
+  {
+    "code": "2.1",
+    "created": "2026-12-02",
+    "train_start": "2024-12-02",
+    "train_end": "2026-12-01",
+    "retrain": 0,
+    "accepted": true,
+    "note": "new code version v2.1, replaces v1.0.0",
+    "version": "2.1.0"
   }
 ]
