@@ -324,7 +324,7 @@ def daily(force=False, force_retrain=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["daily", "site", "refetch"])
+    parser.add_argument("command", choices=["daily", "site", "refetch", "backfill"])
     parser.add_argument("dates", nargs="*", help="Days to refetch, e.g. 2026-03-29 2026-10-25")
     parser.add_argument("--force", action="store_true", help="Run now")
     parser.add_argument("--retrain", action="store_true", help="Retrain now")
