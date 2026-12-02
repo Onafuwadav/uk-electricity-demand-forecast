@@ -273,8 +273,8 @@ def inputs_rows(forecasts, live_model):
 
 def freshness(forecasts, history, now):
     latest = forecasts.index.max() if len(forecasts) else None
-    text = (f"Last updated {now:%d %b %Y %H:%M}. "
-            f"Trained on data up to {history.index.max():%d %b %Y} " if len(history) else "")
+    text = (f"Last updated {now:%d %b %Y %H:%M} and "
+            f"trained on data up to {history.index.max():%d %b %Y} " if len(history) else "")
     if latest is not None and latest.date() < now.date():
         text += f"<b>No forecast for today yet: the latest is for {latest:%d %b}.</b>"
     return text
@@ -314,8 +314,8 @@ def build_site():
     updated = freshness(forecasts, history, now)
 
     (SITE / "index.html").write_text(_page("UK Demand Forecast", f"""
-<h1>UK day ahead electricity demand forecast</h1>
-<p class="dim">Model vs NESO forecast vs baseline. {updated} <a href="details.html"><span style="font-size: 20px">More detail→</a></p>
+<h1>UK day ahead electricity demand forecast <a href="details.html">More detail→</a> </h1>
+<p>Model vs NESO forecast vs baseline(Tmr = Today). {updated} </p>
 <img src="forecast.png" alt="Latest forecast from my model and official forecast">
 {'<img src="today.png" alt="Today so far: actual demand against each forecast">' if today else ''}
 <img src="yesterday.png" alt="Latest scored day: actual demand against each forecast">
