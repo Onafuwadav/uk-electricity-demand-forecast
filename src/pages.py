@@ -62,7 +62,6 @@ def _mw(value):
 
 
 def _actual_so_far(ax, day):
-    # Demand published so far for a day that's still happening (None if it can't be fetched)
     try:
         actual = fetch_day_so_far(day.date())
     except (requests.RequestException, OSError, ValueError, KeyError) as error:
@@ -274,8 +273,8 @@ def inputs_rows(forecasts, live_model):
 
 def freshness(forecasts, history, now):
     latest = forecasts.index.max() if len(forecasts) else None
-    text = (f"Page updated {now:%d %b %Y %H:%M} UK time. "
-            f"Trained and scored on demand data up to {history.index.max():%d %b %Y}. " if len(history) else "")
+    text = (f"Last updated {now:%d %b %Y %H:%M}. "
+            f"Trained on data up to {history.index.max():%d %b %Y} " if len(history) else "")
     if latest is not None and latest.date() < now.date():
         text += f"<b>No forecast for today yet: the latest is for {latest:%d %b}.</b>"
     return text
@@ -316,14 +315,12 @@ def build_site():
 
     (SITE / "index.html").write_text(_page("UK Demand Forecast", f"""
 <h1>UK day ahead electricity demand forecast</h1>
-<p>Made each evening for the next day, and compared against NESO's official forecast and a simple tomorrow = today baseline</p>
-<p class="dim">{updated} <a href="details.html">More detail →</a> </p>
+<p class="dim">Model vs NESO forecast vs baseline. {updated} <a href="details.html"><span style="font-size: 20px">More detail→</a></p>
 <img src="forecast.png" alt="Latest forecast from my model and official forecast">
 {'<img src="today.png" alt="Today so far: actual demand against each forecast">' if today else ''}
+<img src="yesterday.png" alt="Latest scored day: actual demand against each forecast">
 <h2>Average error: Last {ACCURACY_DAYS} days</h2>
 <div class="scroll"><table class="num"><tr><th>Forecast</th><th>Average error (MW)</th><th>Peak error (MW)</th><th>Lowest error (MW)</th><th>Highest error (MW)</th><th>Days scored</th></tr>{accuracy_rows(scores, now.date())}</table></div>
-<img src="yesterday.png" alt="Latest scored day: actual demand against each forecast">
-<p><a href="details.html">More detail →</a></p>
 """))
 
     live_model = current_model(models)
@@ -341,6 +338,5 @@ def build_site():
 <h2>How demand behaves</h2>
 <img src="weather_vs_load.png" alt="Daily mean temperature against average demand">
 <img src="time_of_day.png" alt="Average demand through the day for Seasons, weekdays and weekends">
-<p><a href="index.html">← Back to the forecast</a></p>
 """))
     print(f"Site written to {SITE}")
