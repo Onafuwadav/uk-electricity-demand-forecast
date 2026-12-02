@@ -61,7 +61,7 @@ python src/fetch_elexon.py 2024-01-01 2025-01-01      # fetch a different date r
 | Ridge | 3,213 MW | 2,882 MW |
 | Random Forest | 3,071 MW | 2,854 MW |
 
-![Validation forecast](outputs/validation_forecast.png)
+![Validation forecast](old_code/outputs/validation_forecast.png)
 
 <details>
   <summary>Do the weather and school holidays help?</summary>

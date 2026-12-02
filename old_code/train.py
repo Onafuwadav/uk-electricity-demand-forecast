@@ -19,7 +19,7 @@ from data import prepare_dataset
 from features import add_calendar_features, fetch_bank_holidays
 
 RANDOM_SEED = 42
-OUTPUT_DIR = Path(__file__).resolve().parent.parent / "outputs"
+OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 # Train/test on a full year of public data from Elexon API then validate on later period
@@ -108,7 +108,7 @@ mse_train_p3 = mean_squared_error(Y_train, Y_train_output)
 mse_test_p3 = mean_squared_error(Y_test, Y_test_output)
 
 # Baseline set as predict tomorrow = today 
-print("Baseline MSE Test: %.4e" % mean_squared_error(Y_test, X_test))
+print(f"Baseline MSE Test: {mean_squared_error(Y_test, X_test):.4e}")
 print("---------------------------------------------------------------------------")
 print("Random Forest:")
 print(f"  MSE Train: {mse_train_p3:.4e}")
