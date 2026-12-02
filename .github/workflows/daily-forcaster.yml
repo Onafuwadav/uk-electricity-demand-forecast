@@ -1,15 +1,17 @@
-# Every night at 3am UK time: score yesterday's forecast and forecast today, commit and publish to results page with GitHub Pages
-# Retrain on the 1st of every month
+# Every evening from 10pm UK time: score the last full day, forecast tomorrow, commit and publish to results page with GitHub Pages
+# Retrain on the first run of every month. 
+# Later times are backups for late starts and midday run to show today's demand so far
 
 name: Daily forecast
 
 on:
   schedule:
-    - cron: "0 2 * * *"
-    - cron: "0 3 * * *"
-    - cron: "37 4 * * *"
-    - cron: "37 7 * * *"
-    - cron: "37 12 * * *"
+    - cron: "37 21 * * *"
+    - cron: "37 22 * * *"
+    - cron: "37 23 * * *"
+    - cron: "37 1 * * *"
+    - cron: "37 5 * * *"
+    - cron: "37 11 * * *"
   workflow_dispatch:
     inputs:
       force:

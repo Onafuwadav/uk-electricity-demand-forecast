@@ -3,6 +3,7 @@
 import time
 from datetime import date, timedelta
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -39,8 +40,7 @@ def clock_slots(df):
     return local.dt.hour * 2 + local.dt.minute // 30 + 1
 
 
-# Turn API records into table - 1 row per day with clock time columns 
-def clean(records):
+def slot_table(records):
     if not records:
         return pd.DataFrame(columns=PERIODS)
 
@@ -50,12 +50,16 @@ def clean(records):
 
     table = df.pivot_table(index="settlementDate", columns="slot", values="initialDemandOutturn", aggfunc="mean")
     table = table.reindex(columns=range(1, 49)).sort_index()
-    table = table[table.isna().sum(axis=1) <= MAX_MISSING].interpolate(axis=1, limit_direction="both")
 
     table.columns = PERIODS
     table.index.name = "date"
-    
+
     return table
+
+
+def clean(records):
+    table = slot_table(records)
+    return table[table.isna().sum(axis=1) <= MAX_MISSING].interpolate(axis=1, limit_direction="both")
 
 
 def fetch_demand(start_date, end_date):
@@ -68,3 +72,10 @@ def fetch_demand(start_date, end_date):
         chunk = chunk_end + timedelta(days=1)
 
     return clean(records)
+
+def fetch_day_so_far(day):
+    day = date.fromisoformat(str(day))
+    table = slot_table(_get(day, day))
+    if pd.Timestamp(day) not in table.index:
+        return np.full(48, np.nan)
+    return table.loc[pd.Timestamp(day), PERIODS].to_numpy(dtype=float)

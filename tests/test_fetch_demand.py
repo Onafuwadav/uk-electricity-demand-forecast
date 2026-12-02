@@ -1,6 +1,8 @@
+import numpy as np
 import pandas as pd
 
-from fetch_demand import clean
+import fetch_demand
+from fetch_demand import clean, fetch_day_so_far
 
 
 def records(day, n_periods, start_utc, value=lambda p: 1000.0 * p):
@@ -67,3 +69,11 @@ def test_autumn_change():
 # No records gives an empty table
 def test_empty():
     assert clean([]).empty
+
+
+def test_day_so_far(monkeypatch):
+    monkeypatch.setattr(fetch_demand, "_get", lambda *_: records("2026-12-01", 41, "2026-12-01T00:00Z"))
+    values = fetch_day_so_far("2026-12-01")
+    assert len(values) == 48 and values[40] == 41000
+    assert np.isnan(values[41:]).all()
+

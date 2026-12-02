@@ -12,6 +12,7 @@ import pandas as pd
 import requests
 
 from features import fetch_bank_holidays
+from fetch_demand import fetch_day_so_far
 from holidays import school_holiday_flags
 from live import (
     PERIODS,
@@ -35,7 +36,6 @@ TABLE_DAYS = 7
 
 
 def _values(row, prefix=""):
-    # The 48 half-hourly values of a forecast row: "" = my model, "b" = baseline, "o" = official
     columns = [f"{prefix}{p}" for p in PERIODS]
     if not all(c in row for c in columns) or pd.isna(row[columns[0]]):
         return None
@@ -61,19 +61,56 @@ def _mw(value):
     return "–" if pd.isna(value) else f"{value:,.0f}"
 
 
-def forecast_chart(forecasts):
+def _actual_so_far(ax, day):
+    # Demand published so far for a day that's still happening (None if it can't be fetched)
+    try:
+        actual = fetch_day_so_far(day.date())
+    except (requests.RequestException, OSError, ValueError, KeyError) as error:
+        print(f"No demand so far for {day:%Y-%m-%d}: {error}")
+        return None
+    ax.plot(HOURS, actual, color=ACTUAL, lw=2, label="Actual so far")
+    return actual
+
+
+def _error_so_far(actual, predicted):
+    if actual is None or predicted is None or np.isnan(actual).all():
+        return ""
+    known = ~np.isnan(actual)
+    return f", {np.sqrt(np.mean((actual[known] - predicted[known]) ** 2)):,.0f} MW off so far"
+
+
+def _day_chart(row, day, name, so_far=False):
     fig, ax = plt.subplots(figsize=(10, 4))
-    if len(forecasts):
-        day = forecasts.index.max()
-        row = forecasts.loc[day]
-        ax.plot(HOURS, _values(row), color=MODEL, lw=2, label="My model")
-        if (official := _values(row, "o")) is not None:
-            ax.plot(HOURS, official, color=OFFICIAL, lw=1.5, ls="--", label="NESO")
+    actual = _actual_so_far(ax, day) if so_far else None
+    model, official, baseline = _values(row), _values(row, "o"), _values(row, "b")
+    ax.plot(HOURS, model, color=MODEL, lw=1.5 if so_far else 2, label=f"My model{_error_so_far(actual, model)}")
+    if official is not None:
+        ax.plot(HOURS, official, color=OFFICIAL, lw=1.5, ls="--", label=f"NESO{_error_so_far(actual, official)}")
+    if so_far:
+        if baseline is not None:
+            ax.plot(HOURS, baseline, color=BASELINE, lw=1, ls=":", label=f"Baseline{_error_so_far(actual, baseline)}")
+        ax.set_title(f"Forecasts vs Actual so far: {day:%A %d %B %Y}")
+    else:
         ax.set_title(f"Forecast for {day:%A %d %B %Y}")
-        ax.legend(loc="upper left")
+    ax.legend(loc="upper left", fontsize=9)
     ax.set_ylabel("Demand (MW)")
     _hour_axis(ax)
-    _save(fig, "forecast.png")
+    _save(fig, name)
+
+
+def forecast_chart(forecasts, now):
+    if not len(forecasts):
+        return
+    day = forecasts.index.max()
+    _day_chart(forecasts.loc[day], day, "forecast.png", so_far=day.date() == now.date())
+
+
+def today_chart(forecasts, now):
+    day = pd.Timestamp(now.date())
+    if day not in forecasts.index or forecasts.index.max() == day:
+        return False
+    _day_chart(forecasts.loc[day], day, "today.png", so_far=True)
+    return True
 
 
 def yesterday_chart(scores, forecasts, history):
@@ -180,15 +217,28 @@ def time_of_day_chart(history):
     _save(fig, "time_of_day.png")
 
 
+def _day_error(values, day):
+    return f"{_mw(values[day])} <span class=\"dim\">({day:%d %b})</span>"
+
+
 def accuracy_rows(scores, today):
     recent = scores[scores.index > pd.Timestamp(today) - pd.Timedelta(days=ACCURACY_DAYS)]
     if "rmse_official" in recent and recent["rmse_official"].notna().any():
         recent = recent[recent["rmse_official"].notna()]
-        names = [("My model", "rmse_model"), ("NESO", "rmse_official"), ("Baseline", "rmse_baseline")]
+        names = [("My model", "model", "predicted"), ("NESO", "official", "official"), ("Baseline", "baseline", "baseline")]
     else:
-        names = [("My model", "rmse_model"), ("Baseline", "rmse_baseline")]
-    return "".join(f"<tr><td>{name}</td><td>{_mw(recent[col].mean())}</td><td>{len(recent)}</td></tr>"
-                   for name, col in names)
+        names = [("My model", "model", "predicted"), ("Baseline", "baseline", "baseline")]
+    rows = ""
+    for name, error, peak in names:
+        values = recent[f"rmse_{error}"].dropna()
+        if not len(values):
+            continue
+        # How far the forecast's highest half-hour was from the real one, on the same days
+        peak_error = (recent[f"peak_{peak}"] - recent["peak_actual"]).abs().mean() if f"peak_{peak}" in recent else np.nan
+        rows += (f"<tr><td>{name}</td><td>{_mw(values.mean())}</td><td>{_mw(peak_error)}</td>"
+                 f"<td>{_day_error(values, values.idxmin())}</td>"
+                 f"<td>{_day_error(values, values.idxmax())}</td><td>{len(values)}</td></tr>")
+    return rows
 
 
 def week_rows(scores):
@@ -211,17 +261,21 @@ def inputs_rows(forecasts, live_model):
             bank_holiday = "unknown"
     school = "yes" if school_holiday_flags(pd.DatetimeIndex([day])).ravel()[0] else "no"
     temp = float(row["temp_forecast"])
-    items = [("Day", f"{day:%A %d %B %Y}"), ("Bank holiday", bank_holiday), 
+    items = [("Day", f"{day:%A %d %B %Y}"), 
+             ("Bank holiday", bank_holiday), 
              ("School holiday", school),
-             ("Temperature", f"{temp:.1f} °C"), ("Heating degrees", f"{max(HEATING_BASE_C - temp, 0):.1f}"),
+             ("Temperature", f"{temp:.1f} °C"), 
+             ("Heating degrees", f"{max(HEATING_BASE_C - temp, 0):.1f}"),
              ("Solar", f"{float(row['solar_forecast']):.1f}")]
+    if "filled" in row and not pd.isna(row["filled"]):
+        items.append(("Segments not published", f"{row['filled']:.0f}"))
     return "".join(f"<tr><td>{k}</td><td>{escape(str(v))}</td></tr>" for k, v in items)
     
 
 def freshness(forecasts, history, now):
     latest = forecasts.index.max() if len(forecasts) else None
     text = (f"Page updated {now:%d %b %Y %H:%M} UK time. "
-            f"Demand data up to {history.index.max():%d %b %Y}. " if len(history) else "")
+            f"Trained and scored on demand data up to {history.index.max():%d %b %Y}. " if len(history) else "")
     if latest is not None and latest.date() < now.date():
         text += f"<b>No forecast for today yet: the latest is for {latest:%d %b}.</b>"
     return text
@@ -250,7 +304,8 @@ def build_site():
     weather, models = _read_csv("weather.csv"), _read_models()
     now = datetime.now(UK)
 
-    forecast_chart(forecasts)
+    forecast_chart(forecasts, now)
+    today = today_chart(forecasts, now)
     yesterday_chart(scores, forecasts, history)
     daily_error_chart(scores, models)
     error_by_time_chart(scores, forecasts, history)
@@ -261,11 +316,12 @@ def build_site():
 
     (SITE / "index.html").write_text(_page("UK Demand Forecast", f"""
 <h1>UK day ahead electricity demand forecast</h1>
-<p class="dim">{updated}</p>
-<p>Model forecast compared against NESO's official forecast and a simple today = yesterday baseline</p>
+<p>Made each evening for the next day, and compared against NESO's official forecast and a simple tomorrow = today baseline</p>
+<p class="dim">{updated} <a href="details.html">More detail →</a> </p>
 <img src="forecast.png" alt="Latest forecast from my model and official forecast">
+{'<img src="today.png" alt="Today so far: actual demand against each forecast">' if today else ''}
 <h2>Average error: Last {ACCURACY_DAYS} days</h2>
-<div class="scroll"><table class="num"><tr><th>Forecast</th><th>Average error (MW)</th><th>Days scored</th></tr>{accuracy_rows(scores, now.date())}</table></div>
+<div class="scroll"><table class="num"><tr><th>Forecast</th><th>Average error (MW)</th><th>Peak error (MW)</th><th>Lowest error (MW)</th><th>Highest error (MW)</th><th>Days scored</th></tr>{accuracy_rows(scores, now.date())}</table></div>
 <img src="yesterday.png" alt="Latest scored day: actual demand against each forecast">
 <p><a href="details.html">More detail →</a></p>
 """))
@@ -273,7 +329,7 @@ def build_site():
     live_model = current_model(models)
     (SITE / "details.html").write_text(_page("Forecast Details", f"""
 <p><a href="index.html">← Back to the forecast</a></p>
-<h1>Forecast details</h1>
+<h1>Forecast Stats</h1>
 <h2>Last {TABLE_DAYS} days (MW)</h2>
 <div class="scroll"><table class="num">
 <tr><th>Day</th><th>Model</th><th>My error</th><th>NESO error</th><th>Baseline error</th><th>My peak</th><th>NESO peak</th><th>Actual peak</th></tr>
@@ -284,6 +340,7 @@ def build_site():
 <div class="scroll"><table>{inputs_rows(forecasts, live_model)}</table></div>
 <h2>How demand behaves</h2>
 <img src="weather_vs_load.png" alt="Daily mean temperature against average demand">
-<img src="time_of_day.png" alt="Average demand through the day for winter and summer, weekdays and weekends">
+<img src="time_of_day.png" alt="Average demand through the day for Seasons, weekdays and weekends">
+<p><a href="index.html">← Back to the forecast</a></p>
 """))
     print(f"Site written to {SITE}")
