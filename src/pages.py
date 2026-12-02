@@ -12,6 +12,7 @@ import pandas as pd
 import requests
 
 from features import fetch_bank_holidays
+from fetch_demand import fetch_day_so_far
 from holidays import school_holiday_flags
 from live import (
     PERIODS,
@@ -74,6 +75,28 @@ def forecast_chart(forecasts):
     ax.set_ylabel("Demand (MW)")
     _hour_axis(ax)
     _save(fig, "forecast.png")
+
+
+def today_chart(forecasts, now):
+    day = pd.Timestamp(now.date())
+    if day not in forecasts.index or forecasts.index.max() == day:
+        return False                     # no forecast for today, or it's already the main chart
+    row = forecasts.loc[day]
+    fig, ax = plt.subplots(figsize=(10, 4))
+    try:
+        actual = fetch_day_so_far(day.date())
+        ax.plot(HOURS, actual, color=ACTUAL, lw=2, label="Actual so far")
+    except (requests.RequestException, OSError, ValueError, KeyError) as error:
+        print(f"No demand so far for today: {error}")
+    ax.plot(HOURS, _values(row), color=MODEL, lw=1.5, label="My model")
+    if (official := _values(row, "o")) is not None:
+        ax.plot(HOURS, official, color=OFFICIAL, lw=1.5, ls="--", label="NESO")
+    ax.set_title(f"Today, {day:%A %d %B %Y}: forecasts vs actual so far")
+    ax.legend(loc="upper left")
+    ax.set_ylabel("Demand (MW)")
+    _hour_axis(ax)
+    _save(fig, "today.png")
+    return True
 
 
 def yesterday_chart(scores, forecasts, history):
@@ -255,6 +278,7 @@ def build_site():
     now = datetime.now(UK)
 
     forecast_chart(forecasts)
+    today = today_chart(forecasts, now)
     yesterday_chart(scores, forecasts, history)
     daily_error_chart(scores, models)
     error_by_time_chart(scores, forecasts, history)
@@ -266,8 +290,9 @@ def build_site():
     (SITE / "index.html").write_text(_page("UK Demand Forecast", f"""
 <h1>UK day ahead electricity demand forecast</h1>
 <p class="dim">{updated}</p>
-<p>Model forecast compared against NESO's official forecast and a simple today = yesterday baseline</p>
+<p>Made each evening for the next day, and compared against NESO's official forecast and a simple tomorrow = today baseline</p>
 <img src="forecast.png" alt="Latest forecast from my model and official forecast">
+{'<img src="today.png" alt="Today so far: actual demand against each forecast">' if today else ''}
 <h2>Average error: Last {ACCURACY_DAYS} days</h2>
 <div class="scroll"><table class="num"><tr><th>Forecast</th><th>Average error (MW)</th><th>Days scored</th></tr>{accuracy_rows(scores, now.date())}</table></div>
 <img src="yesterday.png" alt="Latest scored day: actual demand against each forecast">
