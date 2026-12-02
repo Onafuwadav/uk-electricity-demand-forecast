@@ -2,7 +2,7 @@ import argparse
 import json
 import os
 import subprocess
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -22,7 +22,7 @@ LIVE = ROOT / "live"
 SITE = ROOT / "site"
 PERIODS = [f"p{i}" for i in range(1, 49)]
 
-TRAIN_DAYS = 365
+TRAIN_DAYS = 730
 HOLDOUT_DAYS = 28
 MIN_HOLDOUT_DAYS = 14
 RUN_HOUR = 3
@@ -127,6 +127,26 @@ def refetch(dates):
             history = pd.concat([history, new])
         print(f"Refetched {d}: {'replaced' if len(new) else 'no complete data, removed'}")
     _write_csv(history, "history.csv")
+
+
+def backfill(start):
+    history = _read_csv("history.csv")
+    first = history.index.min().date()
+    start = date.fromisoformat(start)
+    if start < first:
+        new = fetch_demand(start, first - timedelta(days=1))
+        history = pd.concat([history, new])
+        history = history[~history.index.duplicated(keep="last")]
+        _write_csv(history, "history.csv")
+        print(f"Added {len(new)} day(s) of demand, history now {history.index.min():%Y-%m-%d} to {history.index.max():%Y-%m-%d}")
+
+    today = datetime.now(UK).date()
+    weather = fetch_weather_history(history.index.min().date(), today - timedelta(days=7), use_cache=False)
+    recent = fetch_weather_recent(past_days=10, forecast_days=1)
+    weather = pd.concat([weather, recent])
+    weather = weather[~weather.index.duplicated(keep="last")]
+    _write_csv(weather[weather.index.date < today], "weather.csv")
+    print(f"Weather fetched again for {weather.index.min():%Y-%m-%d} to {today - timedelta(days=1)}")
 
 
 def training_pairs(history, weather, bank_holidays, first_target, last_target):
@@ -317,6 +337,8 @@ if __name__ == "__main__":
                 fh.write(f"ran={'true' if ran else 'false'}\n")
     elif args.command == "refetch":
         refetch(args.dates)
+    elif args.command == "backfill":
+        backfill(args.dates[0])
     else:
         from pages import (
             build_site,

@@ -211,7 +211,8 @@ def inputs_rows(forecasts, live_model):
             bank_holiday = "unknown"
     school = "yes" if school_holiday_flags(pd.DatetimeIndex([day])).ravel()[0] else "no"
     temp = float(row["temp_forecast"])
-    items = [("Day", f"{day:%A %d %B %Y}"), ("Bank holiday", bank_holiday), ("School holiday", school),
+    items = [("Day", f"{day:%A %d %B %Y}"), ("Bank holiday", bank_holiday), 
+             ("School holiday", school),
              ("Temperature", f"{temp:.1f} °C"), ("Heating degrees", f"{max(HEATING_BASE_C - temp, 0):.1f}"),
              ("Solar", f"{float(row['solar_forecast']):.1f}")]
     return "".join(f"<tr><td>{k}</td><td>{escape(str(v))}</td></tr>" for k, v in items)

@@ -7,12 +7,7 @@ from datetime import date
 from pathlib import Path
 
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.linear_model import RidgeCV
-from sklearn.model_selection import TimeSeriesSplit
-from sklearn.multioutput import MultiOutputRegressor
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import RandomForestRegressor
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -20,7 +15,7 @@ from features import calendar_features, fetch_bank_holidays
 from fetch_demand import PERIODS, fetch_demand
 from fetch_NESO import fetch_official_range
 from holidays import school_holiday_flags
-from model import RANDOM_SEED, make_model, rmse
+from model import RANDOM_SEED, make_boosting, make_model, make_ridge, rmse
 from weather import fetch_weather_history, weather_features
 
 START = date(2022, 12, 31) if "--years" in sys.argv else date(2023, 12, 31)
@@ -82,31 +77,20 @@ if "--years" in sys.argv:
         show(f"{first[:4]}-2025 ({len(days_tr)} days)", model.predict(inputs(X_test, test_days)))
 
 
-def ridge():
-    return make_pipeline(StandardScaler(), RidgeCV(alphas=np.logspace(-2, 3, 20), cv=TimeSeriesSplit(5)))
-
-
-def boosting():
-    return MultiOutputRegressor(HistGradientBoostingRegressor(max_iter=300, learning_rate=0.05, random_state=RANDOM_SEED))
+def forest():
+    return RandomForestRegressor(n_estimators=100, min_samples_leaf=2, random_state=RANDOM_SEED, n_jobs=-1)
 
 
 if "--models" in sys.argv:
     train_in, test_in = inputs(X_train, train_days), inputs(X_test, test_days)
-    predictions = {"Random Forest (live model)": make_model().fit(train_in, Y_train).predict(test_in),
-                   "Gradient boosting": boosting().fit(train_in, Y_train).predict(test_in),
-                   "Ridge": ridge().fit(train_in, Y_train).predict(test_in)}
+    predictions = {"Random Forest (v1 model)": forest().fit(train_in, Y_train).predict(test_in),
+                   "Gradient boosting": make_boosting().fit(train_in, Y_train).predict(test_in),
+                   "Ridge": make_ridge(len(train_in)).fit(train_in, Y_train).predict(test_in)}
 
-    change = ridge().fit(train_in, Y_train - X_train)
+    change = make_ridge(len(train_in)).fit(train_in, Y_train - X_train)
     predictions["Ridge, predicting change from yesterday"] = X_test + change.predict(test_in)
 
-    ridge_errors = np.zeros_like(Y_train)
-    folds = list(TimeSeriesSplit(5).split(train_in))
-    for fit_rows, error_rows in folds:
-        fitted = ridge().fit(train_in[fit_rows], Y_train[fit_rows])
-        ridge_errors[error_rows] = Y_train[error_rows] - fitted.predict(train_in[error_rows])
-    has_error = np.concatenate([rows for _, rows in folds])
-    fix = boosting().fit(train_in[has_error], ridge_errors[has_error])
-    predictions["Ridge + boosting on Ridge's errors"] = predictions["Ridge"] + fix.predict(test_in)
+    predictions["Ridge + boosting on Ridge's errors (live model)"] = make_model().fit(train_in, Y_train).predict(test_in)
 
     print("\nModel type (live inputs)")
     for name, predicted in predictions.items():

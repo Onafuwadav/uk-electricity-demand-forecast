@@ -13,14 +13,6 @@ ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-# Unweighted average of 5 major cities
-CITIES = {
-    "London": (51.51, -0.13),
-    "Birmingham": (52.48, -1.90),
-    "Manchester": (53.48, -2.24),
-    "Leeds": (53.80, -1.55),
-    "Glasgow": (55.86, -4.25),
-}
 DAILY = "temperature_2m_mean,shortwave_radiation_sum"
 
 # Weighted average of 12 major cities
@@ -39,7 +31,6 @@ REGIONS = {
     "Edinburgh": (55.95, -3.19, 2.72),     # Scotland (half)
 }
 
-
 HEATING_BASE_C = 15.5  # If below this temp heating demand grows roughly linearly
 
 
@@ -52,12 +43,9 @@ def combine(frames, weights=None):
     return out
 
 
-def _request(url, params, weighted=False):
-    if weighted:
-        coords = [(lat, lon) for lat, lon, _ in REGIONS.values()]
-        weights = [pop for _, _, pop in REGIONS.values()]
-    else:
-        coords, weights = list(CITIES.values()), None
+def _request(url, params):
+    coords = [(lat, lon) for lat, lon, _ in REGIONS.values()]
+    weights = [pop for _, _, pop in REGIONS.values()]
 
     params = dict(params,
                   latitude=",".join(str(lat) for lat, _ in coords),
@@ -84,9 +72,9 @@ def _request(url, params, weighted=False):
     return combine(frames, weights)
 
 
-def fetch_weather_history(start_date, end_date, use_cache=True, weighted=False):
+def fetch_weather_history(start_date, end_date, use_cache=True):
     start_date, end_date = date.fromisoformat(str(start_date)), date.fromisoformat(str(end_date))
-    cache_file = DATA_DIR / f"weather_{'weighted_' if weighted else ''}{start_date}_{end_date}.json"
+    cache_file = DATA_DIR / f"weather_regions_{start_date}_{end_date}.json"
 
     if use_cache and cache_file.exists():
         df = pd.read_json(cache_file)
@@ -94,15 +82,15 @@ def fetch_weather_history(start_date, end_date, use_cache=True, weighted=False):
         df.index.name = "date"
         return df
     
-    df = _request(ARCHIVE_URL, {"start_date": str(start_date), "end_date": str(end_date)}, weighted)
+    df = _request(ARCHIVE_URL, {"start_date": str(start_date), "end_date": str(end_date)})
     DATA_DIR.mkdir(exist_ok=True)
     cache_file.write_text(df.to_json())
 
     return df
 
 
-def fetch_weather_recent(past_days=7, forecast_days=2, weighted=False):
-    return _request(FORECAST_URL, {"past_days": past_days, "forecast_days": forecast_days}, weighted)
+def fetch_weather_recent(past_days=7, forecast_days=2):
+    return _request(FORECAST_URL, {"past_days": past_days, "forecast_days": forecast_days})
 
 
 def weather_features(target_dates, weather):
