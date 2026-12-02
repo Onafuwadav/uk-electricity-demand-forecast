@@ -11,8 +11,8 @@ import pandas as pd
 import requests
 
 from features import fetch_bank_holidays
-from fetch_demand import fetch_demand
-from fetch_NESO import fetch_official
+from fetch_demand import fetch_day_so_far, fetch_demand
+from fetch_NESO import fetch_official, fetch_official_latest
 from model import build_inputs, make_model, rmse
 from weather import fetch_weather_history, fetch_weather_recent
 
@@ -25,7 +25,12 @@ PERIODS = [f"p{i}" for i in range(1, 49)]
 TRAIN_DAYS = 730
 HOLDOUT_DAYS = 28
 MIN_HOLDOUT_DAYS = 14
-RUN_HOUR = 3
+
+EVENING_HOUR = 22
+LATE_HOUR = 12  
+RECENT = 4  
+MAX_FILLED = 12
+
 OFFICIAL_DAYS = 14
 
 
@@ -221,9 +226,9 @@ def retrain(today, history, weather, bank_holidays, models):
 
 
 
-def official(day):
+def official(day, latest=False):
     try:
-        return fetch_official(day)
+        return fetch_official_latest(day) if latest else fetch_official(day)
     except (requests.RequestException, OSError, ValueError, KeyError) as error:  
         print(f"No official forecast for {day}: {error}")
         return None
@@ -272,16 +277,65 @@ def score(history, forecasts):
         _write_csv(scores, "scores.csv")
 
 
+def target_day(now, force=False):
+    if now.hour >= EVENING_HOUR or (force and now.hour >= LATE_HOUR):
+        return now.date() + timedelta(days=1)
+    if now.hour < LATE_HOUR:
+        return now.date()
+    return None
+
+
+# Fill the half-hours of today not published yet with today's forecast, moved by its average error
+# over the last RECENT known half-hours. Without a forecast, use the same half-hours the day before.
+def fill_gap(known, forecast=None, day_before=None):
+    values = pd.Series(known, dtype=float)
+    last = values.last_valid_index()
+    if last is None:
+        return None
+    values = values.interpolate(limit_area="inside").bfill().to_numpy(copy=True)   # gaps before the last known one
+    if last == 47:
+        return values
+    recent = slice(max(0, last - RECENT + 1), last + 1)
+    if forecast is not None:
+        values[last + 1:] = forecast[last + 1:] + np.mean(values[recent] - forecast[recent])
+    elif day_before is not None:
+        values[last + 1:] = day_before[last + 1:]
+    else:
+        return None
+    return values
+
+
+# The 48 inputs for the day before the target, and how many half-hours had to be filled in
+def latest_loads(day, history, forecasts):
+    day = pd.Timestamp(day)
+    if day in history.index:
+        return history.loc[day, PERIODS].to_numpy(dtype=float), 0
+    known = fetch_day_so_far(day.date())
+    missing = int(np.isnan(known).sum())
+    if missing > MAX_FILLED:
+        return None, missing
+    forecast = forecasts.loc[day, PERIODS].to_numpy(dtype=float) if day in forecasts.index else None
+    before = day - pd.Timedelta(days=1)
+    day_before = history.loc[before, PERIODS].to_numpy(dtype=float) if before in history.index else None
+    return fill_gap(known, forecast, day_before), missing
+
+
+# Retrain on the first run of each month
+def retrain_due(models, today):
+    return not models or models[-1]["created"][:7] != f"{today:%Y-%m}"
+
+
 def daily(force=False, force_retrain=False):
     now = datetime.now(UK)
     today = now.date()
-    
-    if not force and now.hour < RUN_HOUR:
-        print(f"Before {RUN_HOUR}am in the UK (it is {now:%H:%M})")
+    target = target_day(now, force)
+
+    if target is None:
+        print(f"Forecasts are made from {EVENING_HOUR}:00 UK time (it is {now:%H:%M})")
         return False
     forecasts = _read_csv("forecasts.csv")
-    if pd.Timestamp(today) in forecasts.index and not force:
-        print(f"Already forecast {today}")
+    if pd.Timestamp(target) in forecasts.index and not force:
+        print(f"Already forecast {target}")
         return False
 
     history, weather, recent = update_history(today)
@@ -293,32 +347,34 @@ def daily(force=False, force_retrain=False):
 
     models = _read_models()
     live = current_model(models)
-    if live is None or code_version(live) != code_tag() or today.day == 1 or force_retrain:
+    if live is None or code_version(live) != code_tag() or retrain_due(models, today) or force_retrain:
         retrain(today, history, weather, bank_holidays, models)
         _write_models(models)
     live = current_model(models)
 
-    yesterday = pd.Timestamp(today - timedelta(days=1))
-    if yesterday not in history.index:
-        print(f"No complete demand data for {yesterday:%Y-%m-%d} yet, so no forecast today")
+    input_day = target - timedelta(days=1)
+    loads, filled = latest_loads(input_day, history, forecasts)
+    if loads is None:
+        print(f"Only {48 - filled} of 48 half-hours of {input_day} published so far, so no forecast yet")
         return True
     model = fit(live, history, weather, bank_holidays)
-    target = pd.DatetimeIndex([pd.Timestamp(today)])
+    target = pd.DatetimeIndex([pd.Timestamp(target)])
     all_weather = pd.concat([weather, recent[recent.index.date >= today]])
-    X = build_inputs(history.loc[[yesterday], PERIODS].to_numpy(), target, bank_holidays, all_weather)
+    X = build_inputs(loads[np.newaxis, :], target, bank_holidays, all_weather)
     prediction = model.predict(X)[0]
 
-    row = {"model_version": label(live), "made_at": now.strftime("%Y-%m-%d %H:%M"),
+    row = {"model_version": label(live), "made_at": now.strftime("%Y-%m-%d %H:%M"), "filled": filled,
            "temp_forecast": all_weather.loc[target[0], "temp"], "solar_forecast": all_weather.loc[target[0], "solar"]}
     row.update(dict(zip(PERIODS, prediction)))
-    row.update({f"b{p}": v for p, v in zip(PERIODS, history.loc[yesterday, PERIODS])})
-    official_values = official(today)
+    row.update({f"b{p}": v for p, v in zip(PERIODS, loads)})
+    official_values = official(target[0].date(), latest=True)
     if official_values is not None:
         row.update({f"o{p}": v for p, v in zip(PERIODS, official_values)})
     new = pd.DataFrame([row], index=pd.DatetimeIndex(target, name="date"))
     forecasts = pd.concat([forecasts[forecasts.index != target[0]], new]) if len(forecasts) else new
     _write_csv(forecasts, "forecasts.csv")
-    print(f"Forecast for {today} made with model v{label(live)}: peak {prediction.max():.0f} MW")
+    print(f"Forecast for {target[0]:%Y-%m-%d} made with model v{label(live)}, "
+          f"{filled} half-hour(s) of {input_day} filled in: peak {prediction.max():.0f} MW")
     return True
 
 

@@ -56,6 +56,10 @@ def fetch_official(day, made_before=clock(22, 0), use_cache=True):
     return official_day(records, day)
 
 
+def fetch_official_latest(day):
+    return official_day(_get(datetime.now(ZoneInfo("UTC"))), date.fromisoformat(str(day)))
+
+
 def fetch_official_range(days, made_before=clock(22, 0)):
     rows = {}
     for d in days:

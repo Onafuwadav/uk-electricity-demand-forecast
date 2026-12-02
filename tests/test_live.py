@@ -1,5 +1,5 @@
 import subprocess
-from datetime import datetime
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -55,13 +55,14 @@ def test_retrain(monkeypatch, history, weather, bank_holidays, new, old, accepte
 
 
 # Retrain is skipped with fewer than 14 unseen days to compare on
-def test_retrain_skipped(history, weather, bank_holidays):
+def test_retrain_skipped(monkeypatch, history, weather, bank_holidays):
+    monkeypatch.setattr(live, "code_tag", lambda: "1.0")
     models = _models()
     models[0]["train_end"] = "2026-02-20"
     live.retrain(datetime(2026, 3, 1).date(), history, weather, bank_holidays, models)
     assert models[-1]["accepted"] is False
     assert "skipped" in models[-1]["note"]
-
+    
 
 # A new tag goes live straight away and the retrain count goes back to 0 (v1.0.3 -> v1.1.0)
 def test_new_tag(monkeypatch, history, weather, bank_holidays):
@@ -133,11 +134,10 @@ def _fail(*_, **__):
     raise AssertionError("should not fetch data")
 
 
-# Daily run does nothing before 3am UK time
-def test_before_3am(monkeypatch, tmp_path):
+def test_not_run_time(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "LIVE", tmp_path)
     monkeypatch.setattr(live, "update_history", _fail)
-    _Clock.now_value = datetime(2026, 12, 1, 2, 30)
+    _Clock.now_value = datetime(2026, 12, 1, 15, 0)
     monkeypatch.setattr(live, "datetime", _Clock)
     assert live.daily() is False
 
@@ -150,3 +150,67 @@ def test_already_done(monkeypatch, tmp_path):
     _Clock.now_value = datetime(2026, 12, 1, 9, 0)
     monkeypatch.setattr(live, "datetime", _Clock)
     assert live.daily() is False
+
+
+# Evening run does nothing if tomorrow is already forecast
+def test_evening_already_done(monkeypatch, tmp_path):
+    monkeypatch.setattr(live, "LIVE", tmp_path)
+    monkeypatch.setattr(live, "update_history", _fail)
+    pd.DataFrame({"model_version": [1]}, index=pd.DatetimeIndex(["2026-12-02"], name="date")).to_csv(tmp_path / "forecasts.csv")
+    _Clock.now_value = datetime(2026, 12, 1, 22, 40)
+    monkeypatch.setattr(live, "datetime", _Clock)
+    assert live.daily() is False
+
+
+# Evening forecasts tomorrow, a late run after midnight forecasts today, the afternoon does nothing
+def test_target_day():
+    assert live.target_day(datetime(2026, 12, 1, 22, 37, tzinfo=live.UK)) == date(2026, 12, 2)
+    assert live.target_day(datetime(2026, 12, 2, 1, 37, tzinfo=live.UK)) == date(2026, 12, 2)
+    assert live.target_day(datetime(2026, 12, 1, 15, 0, tzinfo=live.UK)) is None
+    assert live.target_day(datetime(2026, 12, 1, 15, 0, tzinfo=live.UK), force=True) == date(2026, 12, 2)
+
+
+# Gap is filled with today's forecast moved by its error over the last 4 known half-hours
+def test_fill_gap():
+    forecast = np.full(48, 30000.0)
+    known = np.full(48, np.nan)
+    known[:42] = 30500.0                                   # 500 MW above the forecast
+    filled = live.fill_gap(known, forecast)
+    assert np.allclose(filled[42:], 30500)
+    assert np.array_equal(filled[:42], known[:42])
+
+
+# Without a forecast for today, the gap uses the same half-hours the day before
+def test_fill_gap_day_before():
+    known = np.full(48, np.nan)
+    known[:42] = 30000.0
+    day_before = np.arange(48) * 100.0
+    assert np.array_equal(live.fill_gap(known, None, day_before)[42:], day_before[42:])
+    assert live.fill_gap(known) is None                    # nothing to fill with
+
+
+# A missing half-hour in the middle is filled in between its neighbours
+def test_fill_gap_inside():
+    known = np.arange(48) * 100.0
+    known[10] = np.nan
+    assert live.fill_gap(known)[10] == 1000
+
+
+# A complete day is used as it is, and too many unpublished half-hours means no forecast
+def test_latest_loads(monkeypatch, history):
+    day = history.index[-1]
+    loads, filled = live.latest_loads(day, history, pd.DataFrame())
+    assert np.array_equal(loads, history.loc[day].to_numpy()) and filled == 0
+    today = day + pd.Timedelta(days=1)
+    known = np.full(48, np.nan)
+    known[:30] = 30000.0
+    monkeypatch.setattr(live, "fetch_day_so_far", lambda _: known)
+    loads, filled = live.latest_loads(today, history, pd.DataFrame())
+    assert loads is None and filled == 18
+
+
+# Retrain on the first run of each month, even if that isn't the 1st
+def test_retrain_due():
+    models = [{"created": "2026-11-21"}]
+    assert live.retrain_due(models, date(2026, 12, 2))
+    assert not live.retrain_due(models, date(2026, 11, 30))
