@@ -3,7 +3,7 @@
   <h1>UK Electricity Demand Forecast</h1>
 
   <p>
-    Predicts todays national electricity demand from yesterdays load
+    Forecasts tomorrow's national electricity demand every evening
   </p>
 
 <p>
@@ -24,14 +24,17 @@
 
 ## About the Project
 
-Demand data for every half-hour settlement period is pulled from the Elexon BMRS API and cleaned
-(duplicates removed, days with too many gaps dropped, small gaps filled). Each day is paired with the
-next, and calendar features are added: day of the week, bank holidays, the Christmas period, and time
-of year as sin/cos so the seasons wrap round smoothly at New Year. Ridge regression, Random Forest and
-Extra Trees are compared against a "tomorrow = today" baseline.
+Every evening the model forecasts the next day's GB national demand for all 48 half-hours and compares itself with NESO's official day-ahead forecast and a simple "tomorrow = today" baseline
 
-Started as University of Nottingham coursework, then rebuilt with live API data, calendar features and
-time-ordered validation.
+Inputs for each forecast:
+- Today's half-hourly demand data from Elexon BMRS API
+- Calendar: day of the week, bank holiday, Christmas period and time of year (sin/cos)
+- England's school holidays
+- Tomorrow's weather forecast from Open-Meteo: temperature, heating degrees and solar, averaged over 12 cities weighted by population
+
+Uses Ridge regression with gradient boosting on errors and fitted on the last 2 years of demand data. Demand is lined up by UK clock time, so the clock change days still fit
+
+Started as University of Nottingham coursework (the original code is in [`old_code/`](old_code/)), then rebuilt with live API data, weather, a daily automated forecast and tests
 
 ### Tech Stack
 
@@ -48,50 +51,37 @@ pip install -r requirements.txt
 
 ### Run
 ```bash
-python src/train.py                                   # fetches the data, trains and evaluates every model
-python src/fetch_elexon.py 2024-01-01 2025-01-01      # fetch a different date range
+python src/live.py daily                       # --force --retrain              
+python src/live.py site 
+python experiments/compare_features.py         # --models --years 
+python experiments/compare_gap_fill.py     
+pytest -q  
 ```
 
 ## Results
 
+Trained on 24/25 data, tested on 1/1/20 to 30/11/20 (Tests use recorded weather, so are better than the live forecast)
 
-| Model | Load values only | With calendar features |
-|---|---|---|
-| Baseline  | 3,951 MW | |
-| Ridge | 3,213 MW | 2,882 MW |
-| Random Forest | 3,071 MW | 2,854 MW |
-
-![Validation forecast](old_code/outputs/validation_forecast.png)
-
-<details>
-  <summary>Do the weather and school holidays help?</summary>
-Trained on 2025 and tested on every day of 2026 up to mid November (322 days)
-
-| Features | RMSE |
+| Forecast | RMSE |
 |---|---|
-| Baseline | 2,760 MW |
-| Calendar | 2,008 MW |
-| Calendar + holidays | 2,004 MW |
-| Calendar + weather | 1,824 MW |
-| **Calendar + holidays + weather** | **1,817 MW** |
-
-Weather cuts the error by about 9%. School holidays barely change it
-
-</details>
+| Baseline | 2,755 MW |
+| Random Forest | 1,730 MW |
+| Ridge | 1,309 MW |
+| Ridge + boosting on Ridge's errors | 1,246 MW |
+| **Ridge + boosting, with school holidays (live model)** | **1,227 MW** |
+| NESO official day-ahead forecast | 886 MW |
 
 
 ## Live forecast
 
-Every night at 3am UK time, a GitHub Actions job
-([`daily-forecast.yml`](.github/workflows/daily-forcaster.yml), [`src/live.py`](src/live.py)):
+A GitHub Actions job [`daily-forcaster.yml`](.github/workflows/daily-forcaster.yml) runs every evening:
 
-- Fetches yesterday's demand and weather
-- Scores the forecast it made yesterday against what actually happened
-- Generates todays forecast and publishes to the
-   [results page](https://onafuwadav.github.io/uk-electricity-demand-forecast/)
-- On the 1st of the month, trains a new model on the latest year, replacing live if more accurate over a month
+- Scores the last complete day's forecasts (mine, NESO's and the baseline) against what happened
+- Forecasts tomorrow and saves NESO's latest forecast next to it
+- Publishes the [results page](https://onafuwadav.github.io/uk-electricity-demand-forecast/) which is rebuilt again around midday to show demand so far
+- On the first run of each month, trains a new model on the latest 2 years and keeps it only if it is more accurate on the last 28 unseen days
 
-The live model adds the weather forecast averaged over five large GB cities, from [Open-Meteo](https://open-meteo.com/) and approximate England school holidays to the calendar features. and records everything it records is in [`live/`](live/)
+The model version comes from the latest git tag (`vX.Y`). Each tag starts a fresh model at `vX.Y.0`, and accepted monthly retrains count up from there. Everything the job records is in [`live/`](live/)
 
 ## Contact
 
@@ -99,8 +89,9 @@ David Onafuwa: [LinkedIn](https://www.linkedin.com/in/david-onafuwa) · [Donafuw
 
 ## Acknowledgements
 
-- Elexon BMRS Insights API `ATL` dataset, used under the [BMRS Data Licence](https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/).
-- Weather from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+- Demand outturn and NESO day-ahead demand forecasts from the Elexon BMRS Insights API, used under the [BMRS Data Licence](https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/)
+- Weather from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
+- Bank holidays from [GOV.UK](https://www.gov.uk/bank-holidays)
 
 
 <!-- Tech stack badges -->
