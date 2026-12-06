@@ -146,7 +146,7 @@ def daily_error_chart(scores, models):
             created = pd.Timestamp(m["created"])
             if m["accepted"] and ax.get_xlim()[0] <= mdates.date2num(created) <= ax.get_xlim()[1]:
                 ax.axvline(created, color=MODEL, ls="--", lw=1, alpha=0.6)
-                ax.text(created, ax.get_ylim()[1], f" v{label(m)}", va="top", fontsize=9, color=MODEL)
+                ax.text(created, ax.get_ylim()[1], f" v{label(m)}", va="bottom", fontsize=9, color=MODEL)
         ax.legend(loc="upper right", ncol=3, fontsize=9)
     ax.set_ylabel("Daily error, RMSE (MW)")
     ax.set_title("Forecasts Daily Error")
@@ -188,7 +188,7 @@ def weather_chart(history, weather):
         ax.scatter(temp[~weekend], load[~weekend], s=12, color=MODEL, alpha=0.6, label="Weekday")
         ax.scatter(temp[weekend], load[weekend], s=12, color=OFFICIAL, alpha=0.6, label="Weekend")
         ax.axvline(HEATING_BASE_C, color=ACTUAL, ls="--", lw=1)
-        ax.text(HEATING_BASE_C, ax.get_ylim()[1], f" UK heating threshold: {HEATING_BASE_C} °C", va="top", fontsize=9)
+        ax.text(HEATING_BASE_C, ax.get_ylim()[1], f" UK heating threshold: {HEATING_BASE_C} °C", va="bottom", fontsize=9)
         ax.legend(loc="lower left")
     ax.set_xlabel("Daily mean temperature (°C)")
     ax.set_ylabel("Average demand (MW)")
