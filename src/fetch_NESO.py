@@ -12,18 +12,22 @@ import requests
 
 from fetch_demand import MAX_MISSING, PERIODS, clock_slots
 
-API_URL = "https://data.elexon.co.uk/bmrs/api/v1/forecast/demand/day-ahead/history"
+# NDF on its own: since 17 Dec 2026 NDF and TSDF publish at different minutes, so the combined
+# /forecast/demand/day-ahead/history endpoint returns nationalDemand as null
+API_URL = "https://data.elexon.co.uk/bmrs/api/v1/datasets/NDF"
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 UK = ZoneInfo("Europe/London")
+WINDOW = timedelta(hours=6)
 
 
 def _get(publish_time, retries=3):
-    params = {"publishTime": publish_time.strftime("%Y-%m-%dT%H:%MZ"), "format": "json"}
+    params = {"publishDateTimeFrom": (publish_time - WINDOW).strftime("%Y-%m-%dT%H:%MZ"),
+              "publishDateTimeTo": publish_time.strftime("%Y-%m-%dT%H:%MZ"), "format": "json"}
     for attempt in range(retries):
         try:
             response = requests.get(API_URL, params=params, timeout=60)
             response.raise_for_status()
-            return response.json()["data"]
+            return [{**r, "nationalDemand": r["demand"]} for r in response.json()["data"]]
         except requests.RequestException:
             if attempt == retries - 1:
                 raise
@@ -34,7 +38,9 @@ def official_day(records, day):
     rows = [r for r in records if r["settlementDate"] == str(day) and r.get("nationalDemand") is not None]
     if not rows:
         return None
-    df = pd.DataFrame(rows)
+    # Newest version published before the cut-off
+    newest = max(r.get("publishTime", "") for r in rows)
+    df = pd.DataFrame([r for r in rows if r.get("publishTime", "") == newest])
     df["slot"] = clock_slots(df)
     values = df.groupby("slot")["nationalDemand"].mean().reindex(range(1, 49))
     if values.isna().sum() > MAX_MISSING:
@@ -45,7 +51,7 @@ def official_day(records, day):
 def fetch_official(day, made_before=clock(22, 0), use_cache=True):
     day = date.fromisoformat(str(day))
     cutoff = datetime.combine(day - timedelta(days=1), made_before, tzinfo=UK).astimezone(ZoneInfo("UTC"))
-    cache_file = DATA_DIR / f"official_{day}_{made_before:%H%M}.json"
+    cache_file = DATA_DIR / f"ndf_{day}_{made_before:%H%M}.json"
 
     if use_cache and cache_file.exists():
         records = json.loads(cache_file.read_text())

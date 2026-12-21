@@ -31,10 +31,14 @@ def make_boosting():
 
 
 class RidgePlusBoosting:
-    
+    # Ridge, then gradient boosting on Ridge's errors.
+    # The 80% range comes from how wrong the whole model was on the most recent fold of days it hadn't seen:
+    # boosting is trained on the earlier folds' errors only, and the 10th and 90th percentile of what is
+    # left on the last fold is added to each half-hour's forecast.
+
     def fit(self, X, Y):
         X, Y = np.asarray(X, dtype=float), np.asarray(Y, dtype=float)
-        
+
         errors = np.zeros_like(Y)
         folds = list(TimeSeriesSplit(FOLDS).split(X))
 
@@ -46,11 +50,21 @@ class RidgePlusBoosting:
         self.ridge = make_ridge(len(X)).fit(X, Y)
         self.boosting = make_boosting().fit(X[has_error], errors[has_error])
 
+        earlier = np.concatenate([rows for _, rows in folds[:-1]])
+        last = folds[-1][1]
+        left = errors[last] - make_boosting().fit(X[earlier], errors[earlier]).predict(X[last])
+        self.low, self.high = np.percentile(left, [10, 90], axis=0)
+
         return self
 
     def predict(self, X):
         X = np.asarray(X, dtype=float)
         return self.ridge.predict(X) + self.boosting.predict(X)
+
+    # Forecast with its 80% range: (10th percentile, forecast, 90th percentile), each one row per day x 48
+    def predict_range(self, X):
+        middle = self.predict(X)
+        return middle + self.low, middle, middle + self.high
 
 
 def make_model():

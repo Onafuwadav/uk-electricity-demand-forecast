@@ -3,13 +3,11 @@
 from datetime import datetime
 from html import escape
 
-import matplotlib
-import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
-import matplotlib.ticker
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import requests
+from plotly.offline import get_plotlyjs_version
 
 from features import fetch_bank_holidays
 from fetch_demand import fetch_day_so_far
@@ -18,21 +16,20 @@ from live import (
     PERIODS,
     SITE,
     UK,
+    WEATHER,
     _read_csv,
     _read_models,
     current_model,
     label,
     tidy_label,
 )
-from weather import HEATING_BASE_C
+from weather import HEATING_BASE_C, daily_from_hourly
 
-matplotlib.use("Agg")
-
-MODEL, OFFICIAL, BASELINE, ACTUAL = "#8523DB", "#E07B00", "#999999", "#1d1a20"
-HOURS = np.arange(48) / 2              # slot 1 = 00:00, slot 48 = 23:30
+MODEL, OFFICIAL, ACTUAL = "#8523DB", "#E07B00", "#1d1a20"
+TIMES = [f"{i // 2:02d}:{30 * (i % 2):02d}" for i in range(48)]    # slot 1 = 00:00, slot 48 = 23:30
 ACCURACY_DAYS = 30
 TABLE_DAYS = 7
-
+REPO = "https://github.com/Onafuwadav/uk-electricity-demand-forecast"
 
 
 def _values(row, prefix=""):
@@ -42,33 +39,43 @@ def _values(row, prefix=""):
     return row[columns].to_numpy(dtype=float)
 
 
-def _hour_axis(ax):
-    ax.set_xticks(range(0, 25, 3))
-    ax.set_xlim(0, 24)
-    ax.set_xlabel("Time (UK)")
-    ax.grid(alpha=0.3)
+def _line(y, name, colour, width=2, dash="solid", x=TIMES):
+    return go.Scatter(x=x, y=y, name=name, mode="lines", line={"color": colour, "width": width, "dash": dash},
+                      hovertemplate="%{y:,.0f} MW")
 
 
-def _save(fig, name):
-    for ax in fig.axes:
-        ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("{x:,.0f}"))
-    fig.tight_layout()
-    fig.savefig(SITE / name, dpi=120)
-    plt.close(fig)
+# Interactive chart as an HTML block: hover shows every line's value, drag to zoom, double-click to reset
+def _chart(traces, title, y_title="Demand (MW)", x_title="Time (UK)", height=380, shapes=None, hover="x unified", labels=None):
+    fig = go.Figure(traces)
+    fig.update_layout(title={"text": title, "font": {"size": 16}}, height=height, template="plotly_white",
+                      margin={"l": 60, "r": 20, "t": 50, "b": 50}, hovermode=hover,
+                      legend={"orientation": "h", "y": -0.2}, yaxis={"title": y_title, "tickformat": ",.0f"},
+                      xaxis={"title": x_title}, shapes=shapes or [], annotations=labels or [])
+    if x_title == "Time (UK)":
+        fig.update_xaxes(tickvals=TIMES[::6])
+    return fig.to_html(full_html=False, include_plotlyjs=False, config={"displaylogo": False, "responsive": True})
+
+
+# Label just inside the top of the chart, to the right of a dashed line
+def _line_label(x, text, colour):
+    return {"x": x, "y": 1, "xref": "x", "yref": "paper", "text": text, "showarrow": False, "xanchor": "left",
+            "yanchor": "top", "xshift": 3, "font": {"size": 11, "color": colour}}
 
 
 def _mw(value):
     return "–" if pd.isna(value) else f"{value:,.0f}"
 
 
-def _actual_so_far(ax, day):
+def _pct(value):
+    return "–" if pd.isna(value) else f"{value:.2f}%"
+
+
+def _actual_so_far(day):
     try:
-        actual = fetch_day_so_far(day.date())
+        return fetch_day_so_far(day.date())
     except (requests.RequestException, OSError, ValueError, KeyError) as error:
         print(f"No demand so far for {day:%Y-%m-%d}: {error}")
         return None
-    ax.plot(HOURS, actual, color=ACTUAL, lw=2, label="Actual so far")
-    return actual
 
 
 def _error_so_far(actual, predicted):
@@ -78,142 +85,131 @@ def _error_so_far(actual, predicted):
     return f", {np.sqrt(np.mean((actual[known] - predicted[known]) ** 2)):,.0f} MW off so far"
 
 
-def _day_chart(row, day, name, so_far=False):
-    fig, ax = plt.subplots(figsize=(10, 4))
-    actual = _actual_so_far(ax, day) if so_far else None
-    model, official, baseline = _values(row), _values(row, "o"), _values(row, "b")
-    ax.plot(HOURS, model, color=MODEL, lw=1.5 if so_far else 2, label=f"My model{_error_so_far(actual, model)}")
+# Shaded 80% range around my forecast (forecasts made before it existed have none)
+def _range(row):
+    low, high = _values(row, "l"), _values(row, "u")
+    if low is None or high is None:
+        return []
+    edge = {"color": "rgba(133, 35, 219, 0)"}
+    return [go.Scatter(x=TIMES, y=high, line=edge, showlegend=False, hoverinfo="skip"),
+            go.Scatter(x=TIMES, y=low, line=edge, fill="tonexty", fillcolor="rgba(133, 35, 219, 0.15)",
+                       name="My 80% range", hoverinfo="skip")]
+
+
+def range_note(scores, today):
+    recent = scores[scores.index > pd.Timestamp(today) - pd.Timedelta(days=ACCURACY_DAYS)]
+    if "in_range" not in recent or recent["in_range"].isna().all():
+        return ""
+    held = recent["in_range"].dropna()
+    return (f'<p class="dim">My 80% range held {held.mean() * 100:.0f}% of half-hours over the last {len(held)} '
+            f'scored days (80% means it is the right width).</p>')
+
+
+def _day_chart(row, day, so_far=False):
+    actual = _actual_so_far(day) if so_far else None
+    model, official = _values(row), _values(row, "o")
+    traces = _range(row)
+    if actual is not None:
+        traces.append(_line(actual, "Actual so far", ACTUAL, 2.5))
+    traces.append(_line(model, f"My model{_error_so_far(actual, model)}", MODEL, 2))
     if official is not None:
-        ax.plot(HOURS, official, color=OFFICIAL, lw=1.5, ls="--", label=f"NESO{_error_so_far(actual, official)}")
-    if so_far:
-        if baseline is not None:
-            ax.plot(HOURS, baseline, color=BASELINE, lw=1, ls=":", label=f"Baseline{_error_so_far(actual, baseline)}")
-        ax.set_title(f"Forecasts vs Actual so far: {day:%A %d %B %Y}")
-    else:
-        ax.set_title(f"Forecast for {day:%A %d %B %Y}")
-    ax.legend(loc="upper left", fontsize=9)
-    ax.set_ylabel("Demand (MW)")
-    _hour_axis(ax)
-    _save(fig, name)
+        traces.append(_line(official, f"NESO{_error_so_far(actual, official)}", OFFICIAL, 1.5, "dash"))
+    title = f"Forecasts vs actual so far: {day:%A %d %B %Y}" if so_far else f"Forecast for {day:%A %d %B %Y}"
+    return _chart(traces, title)
 
 
 def forecast_chart(forecasts, now):
     if not len(forecasts):
-        return
+        return ""
     day = forecasts.index.max()
-    _day_chart(forecasts.loc[day], day, "forecast.png", so_far=day.date() == now.date())
+    return _day_chart(forecasts.loc[day], day, so_far=day.date() == now.date())
 
 
 def today_chart(forecasts, now):
     day = pd.Timestamp(now.date())
     if day not in forecasts.index or forecasts.index.max() == day:
-        return False
-    _day_chart(forecasts.loc[day], day, "today.png", so_far=True)
-    return True
+        return ""
+    return _day_chart(forecasts.loc[day], day, so_far=True)
 
 
 def yesterday_chart(scores, forecasts, history):
-    fig, ax = plt.subplots(figsize=(10, 4))
-    if len(scores):
-        day = scores.index.max()
-        row, s = forecasts.loc[day], scores.loc[day]
-        ax.plot(HOURS, history.loc[day, PERIODS].to_numpy(dtype=float), color=ACTUAL, lw=2, label="Actual")
-        ax.plot(HOURS, _values(row), color=MODEL, lw=1.5, label=f"My model, {_mw(s['rmse_model'])} MW off")
-        if (official := _values(row, "o")) is not None:
-            ax.plot(HOURS, official, color=OFFICIAL, lw=1.5, ls="--", label=f"NESO, {_mw(s.get('rmse_official'))} MW off")
-        ax.plot(HOURS, _values(row, "b"), color=BASELINE, lw=1, ls=":", label=f"Baseline, {_mw(s['rmse_baseline'])} MW off")
-        ax.set_title(f"{day:%A %d %B %Y}: Forecasts vs Actual")
-        ax.legend(loc="upper left", fontsize=9)
-    ax.set_ylabel("Demand (MW)")
-    _hour_axis(ax)
-    _save(fig, "yesterday.png")
+    if not len(scores):
+        return ""
+    day = scores.index.max()
+    row, s = forecasts.loc[day], scores.loc[day]
+    traces = [*_range(row), _line(history.loc[day, PERIODS].to_numpy(dtype=float), "Actual", ACTUAL, 2.5),
+              _line(_values(row), f"My model, {_mw(s['rmse_model'])} MW off", MODEL, 1.5)]
+    if (official := _values(row, "o")) is not None:
+        traces.append(_line(official, f"NESO, {_mw(s.get('rmse_official'))} MW off", OFFICIAL, 1.5, "dash"))
+    return _chart(traces, f"{day:%A %d %B %Y}: forecasts vs actual")
 
 
 def daily_error_chart(scores, models):
-    fig, ax = plt.subplots(figsize=(10, 4))
-    if len(scores):
-        ax.plot(scores.index, scores["rmse_baseline"], "o-", color=BASELINE, ms=3, lw=1, label="Baseline")
-        if "rmse_official" in scores and scores["rmse_official"].notna().any():
-            ax.plot(scores.index, scores["rmse_official"], "o--", color=OFFICIAL, ms=3, lw=1.2, label="NESO")
-        ax.plot(scores.index, scores["rmse_model"], "o-", color=MODEL, ms=3, lw=1.5, label="My model")
-        first, last = scores.index.min(), scores.index.max()
-        ax.set_xlim(first - pd.Timedelta(days=1), max(last, first + pd.Timedelta(days=6)) + pd.Timedelta(days=1))
-        ax.set_ylim(0, scores[["rmse_model", "rmse_baseline"]].to_numpy().max() * 1.3)
-        locator = mdates.AutoDateLocator(minticks=3, maxticks=10)
-        ax.xaxis.set_major_locator(locator)
-        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
-        for m in models:
-            created = pd.Timestamp(m["created"])
-            if m["accepted"] and ax.get_xlim()[0] <= mdates.date2num(created) <= ax.get_xlim()[1]:
-                ax.axvline(created, color=MODEL, ls="--", lw=1, alpha=0.6)
-                ax.text(created, ax.get_ylim()[1], f" v{label(m)}", va="bottom", fontsize=9, color=MODEL)
-        ax.legend(loc="upper right", ncol=3, fontsize=9)
-    ax.set_ylabel("Daily error, RMSE (MW)")
-    ax.set_title("Forecasts Daily Error")
-    ax.grid(alpha=0.3)
-    _save(fig, "daily_error.png")
+    if not len(scores):
+        return ""
+    traces = []
+    if "rmse_official" in scores and scores["rmse_official"].notna().any():
+        traces.append(_line(scores["rmse_official"], "NESO", OFFICIAL, 1.5, "dash", x=scores.index))
+    traces.append(_line(scores["rmse_model"], "My model", MODEL, 2, x=scores.index))
+    for t in traces:
+        t.mode = "lines+markers"
+    # Dashed line where each new model version went live
+    shown = [m for m in models if m["accepted"] and pd.Timestamp(m["created"]) >= scores.index.min()]
+    shapes = [{"type": "line", "x0": m["created"], "x1": m["created"], "yref": "paper", "y0": 0, "y1": 1,
+               "line": {"color": MODEL, "dash": "dash", "width": 1}} for m in shown]
+    labels = [_line_label(m["created"], f"v{label(m)}", MODEL) for m in shown]
+    html = _chart(traces, "Daily error of each forecast", "Daily error, RMSE (MW)", "Day", shapes=shapes, labels=labels)
+    return html + '<p class="dim">Dashed lines: a new model version went live.</p>'
 
 
 def error_by_time_chart(scores, forecasts, history):
-    fig, ax = plt.subplots(figsize=(10, 4))
     days = [d for d in scores.index if d in forecasts.index and d in history.index]
-    if days:
-        actual = history.loc[days, PERIODS].to_numpy(dtype=float)
-        rows = [forecasts.loc[d] for d in days]
-        ax.plot(HOURS, np.abs(np.array([_values(r, "b") for r in rows]) - actual).mean(axis=0),
-                color=BASELINE, lw=1, ls=":", label="Baseline")
-        with_official = [(r, a) for r, a in zip(rows, actual) if _values(r, "o") is not None]
-        if with_official:
-            off = np.array([_values(r, "o") for r, _ in with_official])
-            act = np.array([a for _, a in with_official])
-            ax.plot(HOURS, np.abs(off - act).mean(axis=0), color=OFFICIAL, lw=1.5, ls="--",
-                    label=f"NESO ({len(with_official)} days)")
-        ax.plot(HOURS, np.abs(np.array([_values(r) for r in rows]) - actual).mean(axis=0),
-                color=MODEL, lw=2, label=f"My model ({len(days)} days)")
-        ax.legend(loc="upper left", fontsize=9)
-        ax.set_ylim(bottom=0)
-    ax.set_ylabel("Average error (MW)")
-    ax.set_title("Where in the day the forecasts go wrong")
-    _hour_axis(ax)
-    _save(fig, "error_by_time.png")
+    if not days:
+        return ""
+    actual = history.loc[days, PERIODS].to_numpy(dtype=float)
+    rows = [forecasts.loc[d] for d in days]
+    traces = []
+    with_official = [(r, a) for r, a in zip(rows, actual) if _values(r, "o") is not None]
+    if with_official:
+        off = np.array([_values(r, "o") for r, _ in with_official])
+        act = np.array([a for _, a in with_official])
+        traces.append(_line(np.abs(off - act).mean(axis=0), f"NESO ({len(with_official)} days)", OFFICIAL, 1.5, "dash"))
+    traces.append(_line(np.abs(np.array([_values(r) for r in rows]) - actual).mean(axis=0),
+                        f"My model ({len(days)} days)", MODEL, 2))
+    return _chart(traces, "Where in the day the forecasts go wrong", "Average error (MW)")
 
 
 def weather_chart(history, weather):
-    fig, ax = plt.subplots(figsize=(10, 4.5))
     days = history.index.intersection(weather.index)
-    if len(days):
-        temp = weather.loc[days, "temp"]
-        load = history.loc[days, PERIODS].mean(axis=1)
-        weekend = days.dayofweek >= 5
-        ax.scatter(temp[~weekend], load[~weekend], s=12, color=MODEL, alpha=0.6, label="Weekday")
-        ax.scatter(temp[weekend], load[weekend], s=12, color=OFFICIAL, alpha=0.6, label="Weekend")
-        ax.axvline(HEATING_BASE_C, color=ACTUAL, ls="--", lw=1)
-        ax.text(HEATING_BASE_C, ax.get_ylim()[1], f" UK heating threshold: {HEATING_BASE_C} °C", va="bottom", fontsize=9)
-        ax.legend(loc="lower left")
-    ax.set_xlabel("Daily mean temperature (°C)")
-    ax.set_ylabel("Average demand (MW)")
-    ax.set_title(f"Avg Demand vs Mean Temp over ({len(days)} days)")
-    ax.grid(alpha=0.3)
-    _save(fig, "weather_vs_load.png")
+    if not len(days):
+        return ""
+    temp, load = weather.loc[days, "temp"], history.loc[days, PERIODS].mean(axis=1)
+    weekend = days.dayofweek >= 5
+    traces = [go.Scatter(x=temp[mask], y=load[mask], mode="markers", name=name,
+                         marker={"color": colour, "size": 6, "opacity": 0.6}, text=days[mask].strftime("%d %b %Y"),
+                         hovertemplate="%{text}: %{x:.1f} °C, %{y:,.0f} MW<extra></extra>")
+              for mask, name, colour in [(~weekend, "Weekday", MODEL), (weekend, "Weekend", OFFICIAL)]]
+    shapes = [{"type": "line", "x0": HEATING_BASE_C, "x1": HEATING_BASE_C, "yref": "paper", "y0": 0, "y1": 1,
+               "line": {"color": ACTUAL, "dash": "dash", "width": 1}}]
+    labels = [_line_label(HEATING_BASE_C, f"{HEATING_BASE_C} °C heating threshold", ACTUAL)]
+    return _chart(traces, f"Average demand against mean temperature ({len(days)} days)", "Average demand (MW)",
+                  "Daily mean temperature, forecast the day before (°C)", 420, shapes, hover="closest", labels=labels)
 
 
 def time_of_day_chart(history):
-    fig, ax = plt.subplots(figsize=(10, 4))
     recent = history[history.index > history.index.max() - pd.Timedelta(days=365)]
-    if len(recent):
-        winter = recent.index.month.isin([9, 10, 11, 12, 1, 2])
-        weekend = recent.index.dayofweek >= 5
-        for is_winter, is_weekend, colour, style in [(True, False, MODEL, "-"), (True, True, MODEL, "--"),
-                                                     (False, False, OFFICIAL, "-"), (False, True, OFFICIAL, "--")]:
-            days = recent[(winter == is_winter) & (weekend == is_weekend)]
-            if len(days):
-                name = f"{'Autumn/Winter' if is_winter else 'Spring/Summer'} {'weekend' if is_weekend else 'weekday'}"
-                ax.plot(HOURS, days[PERIODS].mean().to_numpy(), color=colour, ls=style, lw=1.5, label=f"{name}, {len(days)} days")
-        ax.legend(loc="lower right", fontsize=9)
-    ax.set_ylabel("Average demand (MW)")
-    ax.set_title("Average demand through the day, last 12 months")
-    _hour_axis(ax)
-    _save(fig, "time_of_day.png")
+    if not len(recent):
+        return ""
+    winter = recent.index.month.isin([9, 10, 11, 12, 1, 2])
+    weekend = recent.index.dayofweek >= 5
+    traces = []
+    for is_winter, is_weekend, colour, style in [(True, False, MODEL, "solid"), (True, True, MODEL, "dash"),
+                                                 (False, False, OFFICIAL, "solid"), (False, True, OFFICIAL, "dash")]:
+        days = recent[(winter == is_winter) & (weekend == is_weekend)]
+        if len(days):
+            name = f"{'Autumn/Winter' if is_winter else 'Spring/Summer'} {'weekend' if is_weekend else 'weekday'}, {len(days)} days"
+            traces.append(_line(days[PERIODS].mean().to_numpy(), name, colour, 1.5, style))
+    return _chart(traces, "Average demand through the day, last 12 months", "Average demand (MW)")
 
 
 def _day_error(values, day):
@@ -224,9 +220,9 @@ def accuracy_rows(scores, today):
     recent = scores[scores.index > pd.Timestamp(today) - pd.Timedelta(days=ACCURACY_DAYS)]
     if "rmse_official" in recent and recent["rmse_official"].notna().any():
         recent = recent[recent["rmse_official"].notna()]
-        names = [("My model", "model", "predicted"), ("NESO", "official", "official"), ("Baseline", "baseline", "baseline")]
+        names = [("My model", "model", "predicted"), ("NESO", "official", "official")]
     else:
-        names = [("My model", "model", "predicted"), ("Baseline", "baseline", "baseline")]
+        names = [("My model", "model", "predicted")]
     rows = ""
     for name, error, peak in names:
         values = recent[f"rmse_{error}"].dropna()
@@ -234,7 +230,8 @@ def accuracy_rows(scores, today):
             continue
         # How far the forecast's highest half-hour was from the real one, on the same days
         peak_error = (recent[f"peak_{peak}"] - recent["peak_actual"]).abs().mean() if f"peak_{peak}" in recent else np.nan
-        rows += (f"<tr><td>{name}</td><td>{_mw(values.mean())}</td><td>{_mw(peak_error)}</td>"
+        mape = recent[f"mape_{error}"].mean() if f"mape_{error}" in recent else np.nan
+        rows += (f"<tr><td>{name}</td><td>{_mw(values.mean())}</td><td>{_pct(mape)}</td><td>{_mw(peak_error)}</td>"
                  f"<td>{_day_error(values, values.idxmin())}</td>"
                  f"<td>{_day_error(values, values.idxmax())}</td><td>{len(values)}</td></tr>")
     return rows
@@ -244,7 +241,7 @@ def week_rows(scores):
     rows = ""
     for day, s in scores.sort_index(ascending=False).head(TABLE_DAYS).iterrows():
         rows += (f"<tr><td>{day:%a %d %b}</td><td>v{tidy_label(s['model_version'])}</td>"
-                 f"<td>{_mw(s['rmse_model'])}</td><td>{_mw(s.get('rmse_official'))}</td><td>{_mw(s['rmse_baseline'])}</td>"
+                 f"<td>{_mw(s['rmse_model'])}</td><td>{_mw(s.get('rmse_official'))}</td>"
                  f"<td>{_mw(s['peak_predicted'])}</td><td>{_mw(s.get('peak_official'))}</td><td>{_mw(s['peak_actual'])}</td></tr>")
     return rows
 
@@ -265,9 +262,9 @@ def inputs_rows(forecasts, live_model):
              ("School holiday", school),
              ("Temperature", f"{temp:.1f} °C"), 
              ("Heating degrees", f"{max(HEATING_BASE_C - temp, 0):.1f}"),
-             ("Solar", f"{float(row['solar_forecast']):.1f}")]
-    if "filled" in row and not pd.isna(row["filled"]):
-        items.append(("Segments not published", f"{row['filled']:.0f}"))
+             ("Solar", f"{float(row['solar_forecast']):.1f} MJ/m²")]
+    if "wind_forecast" in row and not pd.isna(row["wind_forecast"]):
+        items.append(("Wind at 100 m", f"{float(row['wind_forecast']):.0f} km/h"))
     return "".join(f"<tr><td>{k}</td><td>{escape(str(v))}</td></tr>" for k, v in items)
     
 
@@ -285,14 +282,26 @@ body { font-family: system-ui, sans-serif; max-width: 980px; margin: 0 auto; pad
 img { width: 100%; height: auto; margin: 8px 0 16px; } table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; margin-bottom: 24px; }
 th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #ddd; } .num td + td, .num th + th { text-align: right; }
 .dim { color: #666; font-size: 14px; } .scroll { overflow-x: auto; } a { color: #8523DB; }
+header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #ddd; color: #666; font-size: 14px; }
 """
+
+FOOTER = f"""<footer>
+<p><a href="{REPO}">Source code on GitHub</a></p>
+<p>Data: demand outturn and NESO day-ahead forecasts from the Elexon BMRS API
+(<a href="https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/">BMRS data licence</a>) ·
+Weather by <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0) ·
+Bank holidays from <a href="https://www.gov.uk/bank-holidays">GOV.UK</a> (Open Government Licence)</p>
+</footer>"""
 
 
 def _page(title, body):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><style>{STYLE}</style></head><body>
+<title>{title}</title><style>{STYLE}</style>
+<script src="https://cdn.plot.ly/plotly-{get_plotlyjs_version()}.min.js" charset="utf-8"></script></head><body>
 {body}
+{FOOTER}
 </body></html>
 """
 
@@ -300,43 +309,37 @@ def _page(title, body):
 def build_site():
     SITE.mkdir(exist_ok=True)
     scores, forecasts, history = _read_csv("scores.csv"), _read_csv("forecasts.csv"), _read_csv("history.csv")
-    weather, models = _read_csv("weather.csv"), _read_models()
+    hourly, models = _read_csv(WEATHER), _read_models()
+    weather = daily_from_hourly(hourly) if len(hourly) else pd.DataFrame(columns=["temp", "solar", "wind"])
     now = datetime.now(UK)
 
-    forecast_chart(forecasts, now)
-    today = today_chart(forecasts, now)
-    yesterday_chart(scores, forecasts, history)
-    daily_error_chart(scores, models)
-    error_by_time_chart(scores, forecasts, history)
-    weather_chart(history, weather)
-    time_of_day_chart(history)
-
     updated = freshness(forecasts, history, now)
+    live_model = current_model(models)
 
     (SITE / "index.html").write_text(_page("UK Demand Forecast", f"""
-<h1>UK day ahead electricity demand forecast <a href="details.html">More detail→</a> </h1>
-<p>Model vs NESO forecast vs baseline(Tmr = Today). {updated} </p>
-<img src="forecast.png" alt="Latest forecast from my model and official forecast">
-{'<img src="today.png" alt="Today so far: actual demand against each forecast">' if today else ''}
-<img src="yesterday.png" alt="Latest scored day: actual demand against each forecast">
-<h2>Average error: Last {ACCURACY_DAYS} days</h2>
-<div class="scroll"><table class="num"><tr><th>Forecast</th><th>Average error (MW)</th><th>Peak error (MW)</th><th>Lowest error (MW)</th><th>Highest error (MW)</th><th>Days scored</th></tr>{accuracy_rows(scores, now.date())}</table></div>
+<header><h1>UK day-ahead electricity demand forecast</h1><a href="details.html">More detail →</a></header>
+<p>Made at noon the day before, against NESO's forecast published by the same time. {updated}</p>
+{forecast_chart(forecasts, now)}
+{today_chart(forecasts, now)}
+{yesterday_chart(scores, forecasts, history)}
+<h2>Average error: last {ACCURACY_DAYS} days</h2>
+<div class="scroll"><table class="num"><tr><th>Forecast</th><th>RMSE (MW)</th><th>MAPE</th><th>Peak error (MW)</th><th>Lowest RMSE (MW)</th><th>Highest RMSE (MW)</th><th>Days scored</th></tr>{accuracy_rows(scores, now.date())}</table></div>
+<p class="dim">RMSE: typical size of the half-hourly error. MAPE: average error as a percentage of demand.</p>
+{range_note(scores, now.date())}
 """))
 
-    live_model = current_model(models)
     (SITE / "details.html").write_text(_page("Forecast Details", f"""
-<p><a href="index.html">← Back to the forecast</a></p>
-<h1>Forecast Stats</h1>
+<header><h1>Forecast details</h1><a href="index.html">← Back to the forecast</a></header>
 <h2>Last {TABLE_DAYS} days (MW)</h2>
 <div class="scroll"><table class="num">
-<tr><th>Day</th><th>Model</th><th>My error</th><th>NESO error</th><th>Baseline error</th><th>My peak</th><th>NESO peak</th><th>Actual peak</th></tr>
+<tr><th>Day</th><th>Model</th><th>My error</th><th>NESO error</th><th>My peak</th><th>NESO peak</th><th>Actual peak</th></tr>
 {week_rows(scores)}</table></div>
-<img src="daily_error.png" alt="Daily error of my model, the official forecast and the baseline">
-<img src="error_by_time.png" alt="Average error at each half-hour of the day">
+{daily_error_chart(scores, models)}
+{error_by_time_chart(scores, forecasts, history)}
 <h2>Inputs for the latest forecast</h2>
 <div class="scroll"><table>{inputs_rows(forecasts, live_model)}</table></div>
 <h2>How demand behaves</h2>
-<img src="weather_vs_load.png" alt="Daily mean temperature against average demand">
-<img src="time_of_day.png" alt="Average demand through the day for Seasons, weekdays and weekends">
+{weather_chart(history, weather)}
+{time_of_day_chart(history)}
 """))
     print(f"Site written to {SITE}")

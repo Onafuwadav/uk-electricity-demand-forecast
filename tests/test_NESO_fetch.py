@@ -18,3 +18,13 @@ def test_official():
 # No official forecast for the day gives None
 def test_official_missing():
     assert official_day([], "2026-12-01") is None
+
+
+# Only the newest version published before the cut-off is used
+def test_official_newest():
+    start = pd.Timestamp("2026-12-01T00:00Z")
+    rows = [{"settlementDate": "2026-12-01", "settlementPeriod": p, "publishTime": publish,
+             "startTime": (start + pd.Timedelta(minutes=30 * (p - 1))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "nationalDemand": value} for publish, value in [("2026-11-30T11:13:00Z", 1.0), ("2026-11-30T11:43:00Z", 2.0)]
+            for p in range(1, 49)]
+    assert (official_day(rows, "2026-12-01") == 2.0).all()

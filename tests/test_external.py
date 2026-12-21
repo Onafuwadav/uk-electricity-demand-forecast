@@ -2,7 +2,13 @@ import pandas as pd
 import pytest
 
 from holidays import school_holiday_flags
-from weather import HEATING_BASE_C, combine, weather_features
+from weather import (
+    HEATING_BASE_C,
+    combine,
+    daily_from_hourly,
+    parse_hourly,
+    weather_features,
+)
 
 
 # School holiday flags: August and Christmas yes, a March weekday no
@@ -35,3 +41,24 @@ def test_weighted():
     assert combine([a, b]).loc["2026-01-01", "temp"] == 5  
     weighted = combine([a, b], weights=[3, 1]).loc["2026-01-01"]
     assert weighted["temp"] == 2.5 and weighted["solar"] == 1
+
+
+# Hourly weather gives the 3 daily inputs plus 24 hours each of temperature, solar and wind
+def test_hourly_features(weather):
+    f = weather_features(weather.index[:2], weather)
+    assert f.shape == (2, 3 + 72)
+    daily = daily_from_hourly(weather.iloc[:1])
+    assert f[0, 0] == pytest.approx(daily["temp"].iloc[0])
+    assert f[0, 2] == pytest.approx(weather.iloc[0][[f"solar_h{h}" for h in range(24)]].sum() * 0.0036)
+
+
+# Open-Meteo hours on clock-change days still become 24 columns per day
+def test_parse_clock_change():
+    times = pd.date_range("2026-03-28 00:00", "2026-03-30 23:00", freq="h")
+    times = times[~((times.date == pd.Timestamp("2026-03-29").date()) & (times.hour == 1))]   # 01:00 never happens
+    place = {"hourly": {"time": [t.strftime("%Y-%m-%dT%H:%M") for t in times],
+                        "temperature_2m": [5.0] * len(times), "shortwave_radiation": [0.0] * len(times),
+                        "wind_speed_100m": [10.0] * len(times)}}
+    table = parse_hourly([place] * 12)
+    assert len(table) == 3 and table.shape[1] == 72
+    assert table.loc["2026-03-29", "temp_h1"] == 5.0
