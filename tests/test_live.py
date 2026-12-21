@@ -186,3 +186,32 @@ def test_in_range():
     row[[f"u{p}" for p in PERIODS[:12]]] = 29500.0          # first 12 half-hours: range too low
     assert live.in_range(row, actual) == 0.75
     assert live.in_range(pd.Series({"p1": 1.0}), actual) is None
+
+
+def _embedded(days, wind=1000.0, solar=500.0):
+    columns = [f"w{i}" for i in range(1, 49)] + [f"s{i}" for i in range(1, 49)]
+    return pd.DataFrame([[wind] * 48 + [solar] * 48] * len(days), index=pd.DatetimeIndex(days, name="date"), columns=columns)
+
+
+# With embedded forecasts the model learns demand + embedded output, and skips days without one
+def test_pairs_embedded(history, weather, bank_holidays):
+    embedded = _embedded(pd.date_range("2026-01-10", "2026-01-19"))
+    _, Y, days = training_pairs(history, weather, bank_holidays, pd.Timestamp("2026-01-05"), pd.Timestamp("2026-01-25"), embedded)
+    assert days.min() == pd.Timestamp("2026-01-10") and len(days) == 10
+    assert np.allclose(Y, history.loc[days, PERIODS].to_numpy() + 1500)
+
+
+# A missing embedded forecast falls back to the same day last week
+def test_embedded_fallback():
+    embedded = _embedded(["2026-01-01"], wind=2000.0)
+    assert live.embedded_for(embedded, pd.Timestamp("2026-01-08"))[0] == 2500
+
+
+# Saved embedded forecasts are not replaced by later ones, and today's is not added
+def test_update_embedded(monkeypatch, tmp_path):
+    monkeypatch.setattr(live, "LIVE", tmp_path)
+    _embedded(["2026-12-02"], wind=1.0).to_csv(tmp_path / "embedded.csv")
+    monkeypatch.setattr(live, "fetch_current", lambda: _embedded(["2026-12-01", "2026-12-02", "2026-12-03"], wind=9.0))
+    table = live.update_embedded(date(2026, 12, 1))
+    assert list(table.index.strftime("%d")) == ["02", "03"]
+    assert table.loc["2026-12-02", "w1"] == 1 and table.loc["2026-12-03", "w1"] == 9

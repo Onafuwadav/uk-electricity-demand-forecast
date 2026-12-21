@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from embedded import fetch_current, summary, total
 from features import fetch_bank_holidays
 from fetch_demand import fetch_demand
 from fetch_NESO import fetch_official, fetch_official_latest
@@ -33,6 +34,7 @@ BASELINE_LAG = 7   # baseline: the same half-hour a week before
 
 OFFICIAL_DAYS = 14
 WEATHER = "weather_hourly.csv"   # hourly weather forecasts as made the day before, one row per day
+EMBEDDED = "embedded.csv"        # NESO embedded wind (w) and solar (s) forecasts as made by noon the day before
 
 
 def _read_csv(name, index_col="date"):
@@ -119,6 +121,31 @@ def update_history(today):
     return history, weather, upcoming
 
 
+# Save NESO's embedded wind and solar forecast for days after today that don't have one yet,
+# so each day keeps the forecast made the day before (from the noon run, or the first run after it)
+def update_embedded(today):
+    table = _read_csv(EMBEDDED)
+    try:
+        current = fetch_current()
+    except (requests.RequestException, OSError, ValueError, KeyError, StopIteration) as error:
+        print(f"No embedded wind and solar forecast: {error}")
+        return table
+    new = current[(current.index.date > today) & ~current.index.isin(table.index)]
+    if len(new):
+        table = pd.concat([table, new]) if len(table) else new
+        _write_csv(table, EMBEDDED, float_format="%.0f")
+    return table
+
+
+def embedded_for(table, day):
+    if day in table.index:
+        return total(table, [day])[0]
+    # Missing forecast: use the same day last week, else the latest one saved
+    fallback = day - pd.Timedelta(days=7) if day - pd.Timedelta(days=7) in table.index else table.index.max()
+    print(f"No embedded forecast for {day:%Y-%m-%d}, using {fallback:%Y-%m-%d}'s")
+    return total(table, [fallback])[0]
+
+
 def refetch(dates):
     history = _read_csv("history.csv")
     for d in dates:
@@ -147,28 +174,32 @@ def backfill(start):
     print(f"Weather forecasts fetched for {weather.index.min():%Y-%m-%d} to {weather.index.max():%Y-%m-%d}")
 
 
-def training_pairs(history, weather, bank_holidays, first_target, last_target):
+# With embedded forecasts, the target is demand + NESO's embedded wind and solar forecast for that day
+def training_pairs(history, weather, bank_holidays, first_target, last_target, embedded=None):
     days = history.index
     lag = pd.Timedelta(days=INPUT_LAG)
-    pairs = [d for d in days if first_target <= d <= last_target and (d - lag) in days]
+    pairs = [d for d in days if first_target <= d <= last_target and (d - lag) in days
+             and (embedded is None or d in embedded.index)]
 
     targets = pd.DatetimeIndex(pairs)
     previous = history.loc[targets - lag, PERIODS].to_numpy()
 
     X = build_inputs(previous, targets, bank_holidays, weather)
     Y = history.loc[targets, PERIODS].to_numpy()
+    if embedded is not None:
+        Y = Y + total(embedded, targets)
 
     return X, Y, targets
 
 
-def fit(version, history, weather, bank_holidays):
+def fit(version, history, weather, bank_holidays, embedded=None):
     X, Y, _ = training_pairs(history, weather, bank_holidays,
-                             pd.Timestamp(version["train_start"]), pd.Timestamp(version["train_end"]))
+                             pd.Timestamp(version["train_start"]), pd.Timestamp(version["train_end"]), embedded)
     
     return make_model().fit(X, Y)
 
 
-def retrain(today, history, weather, bank_holidays, models):
+def retrain(today, history, weather, bank_holidays, models, embedded=None):
     yesterday = pd.Timestamp(today - timedelta(days=1))
     live = current_model(models)
     code = code_tag()
@@ -188,7 +219,7 @@ def retrain(today, history, weather, bank_holidays, models):
         return
 
     holdout_start = max(yesterday - pd.Timedelta(days=HOLDOUT_DAYS - 1), pd.Timestamp(live["train_end"]) + pd.Timedelta(days=1))
-    X_hold, Y_hold, hold_days = training_pairs(history, weather, bank_holidays, holdout_start, yesterday)
+    X_hold, Y_hold, hold_days = training_pairs(history, weather, bank_holidays, holdout_start, yesterday, embedded)
 
     if len(hold_days) < MIN_HOLDOUT_DAYS:
         attempt.update(version=None, accepted=False, note=f"skipped, only {len(hold_days)} unseen days to compare on")
@@ -199,9 +230,9 @@ def retrain(today, history, weather, bank_holidays, models):
 
     candidate = make_model()
     X_c, Y_c, _ = training_pairs(history, weather, bank_holidays,
-                                 holdout_start - pd.Timedelta(days=TRAIN_DAYS), holdout_start - pd.Timedelta(days=1))
+                                 holdout_start - pd.Timedelta(days=TRAIN_DAYS), holdout_start - pd.Timedelta(days=1), embedded)
     candidate.fit(X_c, Y_c)
-    live_model = fit(live, history, weather, bank_holidays)
+    live_model = fit(live, history, weather, bank_holidays, embedded)
     rmse_candidate = rmse(Y_hold, candidate.predict(X_hold))
     rmse_live = rmse(Y_hold, live_model.predict(X_hold))
     accepted = rmse_candidate < rmse_live
@@ -326,6 +357,7 @@ def daily(force=False, force_retrain=False):
         return False
 
     history, weather, upcoming = update_history(today)
+    embedded = update_embedded(today)
     bank_holidays = fetch_bank_holidays()
     if len(forecasts):
         forecasts = add_official(forecasts, today)
@@ -335,7 +367,7 @@ def daily(force=False, force_retrain=False):
     models = _read_models()
     live = current_model(models)
     if live is None or code_version(live) != code_tag() or retrain_due(models, today) or force_retrain:
-        retrain(today, history, weather, bank_holidays, models)
+        retrain(today, history, weather, bank_holidays, models, embedded)
         _write_models(models)
     live = current_model(models)
 
@@ -345,16 +377,18 @@ def daily(force=False, force_retrain=False):
     if loads is None or baseline is None:
         print(f"No complete demand for {input_day} or a week before {target} yet, so no forecast")
         return True
-    model = fit(live, history, weather, bank_holidays)
+    model = fit(live, history, weather, bank_holidays, embedded)
     target = pd.DatetimeIndex([pd.Timestamp(target)])
     all_weather = pd.concat([weather[weather.index.date < today], upcoming[upcoming.index.date >= today]])
     X = build_inputs(loads[np.newaxis, :], target, bank_holidays, all_weather)
     day_weather = daily_from_hourly(all_weather.loc[target]).iloc[0]
-    low, prediction, high = (values[0] for values in model.predict_range(X))
+    embedded_total = embedded_for(embedded, target[0])
+    low, prediction, high = (values[0] - embedded_total for values in model.predict_range(X))
 
     row = {"model_version": label(live), "made_at": now.strftime("%Y-%m-%d %H:%M"),
            "temp_forecast": day_weather["temp"], "solar_forecast": day_weather["solar"],
-           "wind_forecast": day_weather["wind"]}
+           "wind_forecast": day_weather["wind"],
+           **(summary(embedded, target[0]) if target[0] in embedded.index else {})}
     row.update(dict(zip(PERIODS, prediction)))
     row.update({f"l{p}": v for p, v in zip(PERIODS, low)})       # 80% range: 10th percentile
     row.update({f"u{p}": v for p, v in zip(PERIODS, high)})      # and 90th percentile
