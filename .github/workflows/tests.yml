@@ -1,9 +1,10 @@
-# Run tests on every push and pull request
+# Run tests on every branch push and pull request (not on tag pushes: a tag points at a commit already tested)
 
 name: Tests
 
 on:
   push:
+    branches: ["**"]
   pull_request:
 
 jobs:

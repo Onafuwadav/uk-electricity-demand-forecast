@@ -1,17 +1,17 @@
-# Every evening from 10pm UK time: score the last full day, forecast tomorrow, commit and publish to results page with GitHub Pages
-# Retrain on the first run of every month. 
-# Later times are backups for late starts and midday run to show today's demand so far
+# From noon UK time: score the last full day, forecast tomorrow, commit, and publish the results page with GitHub Pages.
+# Retrain on the first run of every month.
+# Every run rebuilds the page, so the other times keep "today so far" up to date and act as backups for late starts.
 
 name: Daily forecast
 
 on:
   schedule:
-    - cron: "37 21 * * *"
-    - cron: "37 22 * * *"
-    - cron: "37 23 * * *"
-    - cron: "37 1 * * *"
-    - cron: "37 5 * * *"
-    - cron: "37 11 * * *"
+    - cron: "7 8 * * *"      # page refresh
+    - cron: "7 12 * * *"     # forecast (12:07 UK in winter, 13:07 in summer)
+    - cron: "7 13 * * *"     # backup
+    - cron: "7 15 * * *"     # backup + page refresh
+    - cron: "7 18 * * *"     # backup + page refresh
+    - cron: "7 21 * * *"     # backup + page refresh
   workflow_dispatch:
     inputs:
       force:
@@ -67,17 +67,14 @@ jobs:
           git push
 
       - name: Build results page
-        if: steps.daily.outputs.ran == 'true'
         run: python src/live.py site
 
       - uses: actions/upload-pages-artifact@v3
-        if: steps.daily.outputs.ran == 'true'
         with:
           path: site
 
   deploy:
     needs: forecast
-    if: needs.forecast.outputs.ran == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

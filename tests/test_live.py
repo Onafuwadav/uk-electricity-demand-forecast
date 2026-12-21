@@ -20,24 +20,25 @@ def test_no_leakage(history, weather, bank_holidays):
     assert (Y2 == 0).all()                    # only the answer changes
 
 
-# The first 48 inputs are yesterday's demand
-def test_yesterday(history, weather, bank_holidays):
+# The first 48 inputs are the demand 2 days before (the last full day at noon the day before)
+def test_input_day(history, weather, bank_holidays):
     target = pd.Timestamp("2026-02-10")
     X, _, _ = training_pairs(history, weather, bank_holidays, target, target)
-    assert np.array_equal(X[0, :48], history.loc[target - pd.Timedelta(days=1), PERIODS].to_numpy())
+    assert np.array_equal(X[0, :48], history.loc[target - pd.Timedelta(days=2), PERIODS].to_numpy())
 
 
-# A day after a missing day is skipped (it has no "yesterday")
+# A day 2 days after a missing day is skipped (it has no input day)
 def test_after_gap(history, weather, bank_holidays):
     gappy = history.drop(pd.Timestamp("2026-01-20"))
     _, _, days = training_pairs(gappy, weather, bank_holidays, pd.Timestamp("2026-01-15"), pd.Timestamp("2026-01-25"))
-    assert pd.Timestamp("2026-01-21") not in days
+    assert pd.Timestamp("2026-01-22") not in days
+    assert pd.Timestamp("2026-01-21") in days
     assert len(days) == 9
 
 
 def _models():
-    return [{"version": 1, "created": "2026-01-15", "train_start": "2026-01-02",
-             "train_end": "2026-01-14", "accepted": True, "note": "first model"}]
+    return [{"version": 1, "created": "2026-01-16", "train_start": "2026-01-02",
+             "train_end": "2026-01-15", "accepted": True, "note": "first model"}]
 
 
 # Retrain keeps whichever model is better on unseen days (run twice: new better, old better)
@@ -119,6 +120,8 @@ def test_score_official(monkeypatch, tmp_path, history):
     assert scores.loc[day, "rmse_official"] == pytest.approx(50)
     assert scores.loc[day, "rmse_baseline"] == pytest.approx(300)
     assert scores.loc[day, "peak_baseline"] == pytest.approx(history.loc[day].max() + 300)
+    expected = np.mean(50 / history.loc[day].to_numpy()) * 100
+    assert scores.loc[day, "mape_official"] == pytest.approx(expected, abs=0.01)
 
 
 class _Clock(datetime):
@@ -134,14 +137,6 @@ def _fail(*_, **__):
     raise AssertionError("should not fetch data")
 
 
-def test_not_run_time(monkeypatch, tmp_path):
-    monkeypatch.setattr(live, "LIVE", tmp_path)
-    monkeypatch.setattr(live, "update_history", _fail)
-    _Clock.now_value = datetime(2026, 12, 1, 15, 0)
-    monkeypatch.setattr(live, "datetime", _Clock)
-    assert live.daily() is False
-
-
 # Daily run does nothing if today is already forecast
 def test_already_done(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "LIVE", tmp_path)
@@ -152,61 +147,29 @@ def test_already_done(monkeypatch, tmp_path):
     assert live.daily() is False
 
 
-# Evening run does nothing if tomorrow is already forecast
-def test_evening_already_done(monkeypatch, tmp_path):
+# Run after noon does nothing if tomorrow is already forecast
+def test_noon_already_done(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "LIVE", tmp_path)
     monkeypatch.setattr(live, "update_history", _fail)
     pd.DataFrame({"model_version": [1]}, index=pd.DatetimeIndex(["2026-12-02"], name="date")).to_csv(tmp_path / "forecasts.csv")
-    _Clock.now_value = datetime(2026, 12, 1, 22, 40)
+    _Clock.now_value = datetime(2026, 12, 1, 15, 7)
     monkeypatch.setattr(live, "datetime", _Clock)
     assert live.daily() is False
 
 
-# Evening forecasts tomorrow, a late run after midnight forecasts today, the afternoon does nothing
+# From noon it forecasts tomorrow, a late run in the morning forecasts today
 def test_target_day():
-    assert live.target_day(datetime(2026, 12, 1, 22, 37, tzinfo=live.UK)) == date(2026, 12, 2)
-    assert live.target_day(datetime(2026, 12, 2, 1, 37, tzinfo=live.UK)) == date(2026, 12, 2)
-    assert live.target_day(datetime(2026, 12, 1, 15, 0, tzinfo=live.UK)) is None
-    assert live.target_day(datetime(2026, 12, 1, 15, 0, tzinfo=live.UK), force=True) == date(2026, 12, 2)
+    assert live.target_day(datetime(2026, 12, 1, 12, 7, tzinfo=live.UK)) == date(2026, 12, 2)
+    assert live.target_day(datetime(2026, 12, 1, 23, 50, tzinfo=live.UK)) == date(2026, 12, 2)
+    assert live.target_day(datetime(2026, 12, 2, 8, 7, tzinfo=live.UK)) == date(2026, 12, 2)
+    assert live.target_day(datetime(2026, 12, 2, 8, 7, tzinfo=live.UK), force=True) == date(2026, 12, 3)
 
 
-# Gap is filled with today's forecast moved by its error over the last 4 known half-hours
-def test_fill_gap():
-    forecast = np.full(48, 30000.0)
-    known = np.full(48, np.nan)
-    known[:42] = 30500.0                                   # 500 MW above the forecast
-    filled = live.fill_gap(known, forecast)
-    assert np.allclose(filled[42:], 30500)
-    assert np.array_equal(filled[:42], known[:42])
-
-
-# Without a forecast for today, the gap uses the same half-hours the day before
-def test_fill_gap_day_before():
-    known = np.full(48, np.nan)
-    known[:42] = 30000.0
-    day_before = np.arange(48) * 100.0
-    assert np.array_equal(live.fill_gap(known, None, day_before)[42:], day_before[42:])
-    assert live.fill_gap(known) is None                    # nothing to fill with
-
-
-# A missing half-hour in the middle is filled in between its neighbours
-def test_fill_gap_inside():
-    known = np.arange(48) * 100.0
-    known[10] = np.nan
-    assert live.fill_gap(known)[10] == 1000
-
-
-# A complete day is used as it is, and too many unpublished half-hours means no forecast
-def test_latest_loads(monkeypatch, history):
+# A complete day comes from history, a missing one gives None
+def test_day_loads(history):
     day = history.index[-1]
-    loads, filled = live.latest_loads(day, history, pd.DataFrame())
-    assert np.array_equal(loads, history.loc[day].to_numpy()) and filled == 0
-    today = day + pd.Timedelta(days=1)
-    known = np.full(48, np.nan)
-    known[:30] = 30000.0
-    monkeypatch.setattr(live, "fetch_day_so_far", lambda _: known)
-    loads, filled = live.latest_loads(today, history, pd.DataFrame())
-    assert loads is None and filled == 18
+    assert np.array_equal(live.day_loads(day, history), history.loc[day].to_numpy())
+    assert live.day_loads(day + pd.Timedelta(days=1), history) is None
 
 
 # Retrain on the first run of each month, even if that isn't the 1st
@@ -214,3 +177,12 @@ def test_retrain_due():
     models = [{"created": "2026-11-21"}]
     assert live.retrain_due(models, date(2026, 12, 2))
     assert not live.retrain_due(models, date(2026, 11, 30))
+
+
+# Share of half-hours inside the 80% range, and None for forecasts made before ranges existed
+def test_in_range():
+    actual = np.full(48, 30000.0)
+    row = pd.Series({**{f"l{p}": 29000.0 for p in PERIODS}, **{f"u{p}": 31000.0 for p in PERIODS}})
+    row[[f"u{p}" for p in PERIODS[:12]]] = 29500.0          # first 12 half-hours: range too low
+    assert live.in_range(row, actual) == 0.75
+    assert live.in_range(pd.Series({"p1": 1.0}), actual) is None

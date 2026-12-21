@@ -2,8 +2,8 @@ __pycache__/
 .ipynb_checkpoints/
 .vscode/
 
-# Data downloaded from Elexon
-data/*.json
+# Downloaded data (Elexon, NESO, Open-Meteo), cached between runs
+data/
 
 site/
 .venv/
