@@ -265,6 +265,9 @@ def inputs_rows(forecasts, live_model):
              ("Solar", f"{float(row['solar_forecast']):.1f} MJ/m²")]
     if "wind_forecast" in row and not pd.isna(row["wind_forecast"]):
         items.append(("Wind at 100 m", f"{float(row['wind_forecast']):.0f} km/h"))
+    if "embedded_wind" in row and not pd.isna(row["embedded_wind"]):
+        items += [("Embedded wind (NESO forecast, average)", f"{float(row['embedded_wind']):,.0f} MW"),
+                  ("Embedded solar (NESO forecast, peak)", f"{float(row['embedded_solar']):,.0f} MW")]
     return "".join(f"<tr><td>{k}</td><td>{escape(str(v))}</td></tr>" for k, v in items)
     
 
@@ -291,7 +294,9 @@ FOOTER = f"""<footer>
 <p>Data: demand outturn and NESO day-ahead forecasts from the Elexon BMRS API
 (<a href="https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/">BMRS data licence</a>) ·
 Weather by <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0) ·
-Bank holidays from <a href="https://www.gov.uk/bank-holidays">GOV.UK</a> (Open Government Licence)</p>
+Bank holidays from <a href="https://www.gov.uk/bank-holidays">GOV.UK</a> (Open Government Licence) ·
+Embedded wind and solar forecasts from the <a href="https://www.neso.energy/data-portal/embedded-wind-and-solar-forecasts">NESO Data Portal</a>
+(<a href="https://www.neso.energy/data-portal/neso-open-licence">NESO Open Data Licence</a>)</p>
 </footer>"""
 
 
