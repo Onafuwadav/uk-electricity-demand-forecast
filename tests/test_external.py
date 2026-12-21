@@ -40,7 +40,7 @@ def test_weighted():
     b = pd.DataFrame({"temp": [10.0], "solar": [4.0]}, index=days)
     assert combine([a, b]).loc["2026-01-01", "temp"] == 5  
     weighted = combine([a, b], weights=[3, 1]).loc["2026-01-01"]
-    assert weighted["temp"] == 2.5 and weighted["solar"] == 1
+    assert weighted["temp"] == pytest.approx(2.5) and weighted["solar"] == pytest.approx(1)
 
 
 # Hourly weather gives the 3 daily inputs plus 24 hours each of temperature, solar and wind
@@ -61,4 +61,4 @@ def test_parse_clock_change():
                         "wind_speed_100m": [10.0] * len(times)}}
     table = parse_hourly([place] * 12)
     assert len(table) == 3 and table.shape[1] == 72
-    assert table.loc["2026-03-29", "temp_h1"] == 5.0
+    assert table.loc["2026-03-29", "temp_h1"] == pytest.approx(5.0)
