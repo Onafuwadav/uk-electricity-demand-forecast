@@ -44,5 +44,14 @@
     "accepted": true,
     "note": "new code version v3.1, replaces v3.0.0",
     "version": "3.1.0"
+  },
+  {
+    "code": "3.1",
+    "created": "2027-01-01",
+    "train_start": "2025-01-01",
+    "train_end": "2026-12-31",
+    "version": null,
+    "accepted": false,
+    "note": "skipped, only 11 unseen days to compare on"
   }
 ]
